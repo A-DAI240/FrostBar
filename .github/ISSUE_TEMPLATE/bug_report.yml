@@ -1,0 +1,82 @@
+name: Bug report（问题反馈）
+description: 报告 FrostBar 的异常、兼容性或显示问题
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请尽量填写下面的环境信息。FrostBar 的很多问题与 Windows 版本、显示缩放和多显示器布局有关，这些信息能明显加快定位。
+        上传截图、`FrostBar.ini` 或日志前，请先删除个人路径、桌面文件名等隐私信息。
+
+  - type: input
+    id: frostbar-version
+    attributes:
+      label: FrostBar 版本
+      description: 例如 v1.0.0，或自行编译的提交号
+      placeholder: v1.0.0
+    validations:
+      required: true
+
+  - type: input
+    id: windows-version
+    attributes:
+      label: Windows 版本
+      description: 可在“设置 → 系统 → 关于”中查看，例如 Windows 10 22H2（19045.xxxx）
+      placeholder: Windows 10 22H2（19045.xxxx）
+    validations:
+      required: true
+
+  - type: input
+    id: display-setup
+    attributes:
+      label: 显示器与缩放
+      description: 显示器数量、分辨率和 Windows 显示缩放比例
+      placeholder: 单屏 1920×1080，缩放 125%
+    validations:
+      required: true
+
+  - type: dropdown
+    id: native-taskbar
+    attributes:
+      label: 是否开启了“隐藏 Win10 原生任务栏”
+      options:
+        - 是
+        - 否
+        - 不确定
+    validations:
+      required: true
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 发生了什么
+      description: 描述实际现象，以及它与预期有什么不同
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 从启动 FrostBar 开始，一步一步写明如何触发问题
+      placeholder: |
+        1. 启动 FrostBar
+        2. ……
+        3. ……
+    validations:
+      required: true
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: 截图或补充信息
+      description: 可以粘贴截图；如附配置或日志，请先删除个人路径和文件名
+
+  - type: checkboxes
+    id: privacy-check
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 我已检查附件和截图，没有包含不希望公开的个人路径、文件名或其他隐私信息
+          required: true

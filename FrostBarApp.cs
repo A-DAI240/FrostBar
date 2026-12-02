@@ -1756,8 +1756,9 @@ namespace FrostBar
             RefreshWindows(true);
             PositionBar();
 
-            if (_cfg.HideNativeTaskbar)
-                Native.SetNativeTaskbarVisible(false);
+            // Self-heal: if a previous instance crashed while the native
+            // taskbar was hidden and the setting is now off, show it again.
+            Native.SetNativeTaskbarVisible(!_cfg.HideNativeTaskbar);
 
             _ctrlMonitor = new GlobalCtrlMonitor(
                 _cfg,
@@ -1766,6 +1767,17 @@ namespace FrostBar
                 delegate { if (_radialWheel != null && _radialWheel.IsOpen) _radialWheel.ExecuteAndClose(); },
                 delegate { if (_radialWheel != null && _radialWheel.IsOpen) _radialWheel.CancelAndClose(); },
                 delegate { if (_radialWheel != null && _radialWheel.IsOpen) _radialWheel.StepPage(1); });
+
+            if (!_ctrlMonitor.IsInstalled && _cfg.RadialTrigger != RadialTriggerMode.Off && _trayIcon != null)
+            {
+                try
+                {
+                    _trayIcon.ShowBalloonTip(4000, "FrostBar",
+                        "Ctrl 径向轮盘快捷键注册失败，其他功能不受影响。详情见 FrostBar.log。",
+                        WinForms.ToolTipIcon.Warning);
+                }
+                catch { }
+            }
 
             if (_cfg.OrbMode)
             {
@@ -1973,8 +1985,9 @@ namespace FrostBar
             DetachRendering();
             try
             {
-                if (_cfg.HideNativeTaskbar)
-                    Native.SetNativeTaskbarVisible(true);
+                // Always restore on exit, regardless of the saved setting,
+                // so a config/state mismatch cannot strand the taskbar.
+                Native.SetNativeTaskbarVisible(true);
             }
             catch { }
 
@@ -2012,8 +2025,7 @@ namespace FrostBar
 
         private void OnSessionEnding(object sender, SessionEndingEventArgs e)
         {
-            if (_cfg.HideNativeTaskbar)
-                Native.SetNativeTaskbarVisible(true);
+            Native.SetNativeTaskbarVisible(true);
         }
 
         private void OnDisplayChanged(object sender, EventArgs e)
@@ -3788,16 +3800,33 @@ namespace FrostBar
             {
                 if (!createdNew) return;
 
-                AppDomain.CurrentDomain.UnhandledException += delegate
+                AppDomain.CurrentDomain.UnhandledException += delegate (object sender, UnhandledExceptionEventArgs e)
                 {
+                    FrostLog.Write("未处理异常，正在恢复原生任务栏", e.ExceptionObject as Exception);
                     try { Native.SetNativeTaskbarVisible(true); } catch { }
                 };
 
                 Application app = new Application();
                 app.ShutdownMode = ShutdownMode.OnMainWindowClose;
-                FrostBarWindow win = new FrostBarWindow();
-                app.MainWindow = win;
-                app.Run(win);
+                app.DispatcherUnhandledException += delegate (object sender, System.Windows.Threading.DispatcherUnhandledExceptionEventArgs e)
+                {
+                    // Log and restore the taskbar, but do not swallow the
+                    // exception: continuing in an unknown UI state is worse
+                    // than exiting cleanly through the finally below.
+                    FrostLog.Write("UI 线程未处理异常，正在恢复原生任务栏", e.Exception);
+                    try { Native.SetNativeTaskbarVisible(true); } catch { }
+                };
+
+                try
+                {
+                    FrostBarWindow win = new FrostBarWindow();
+                    app.MainWindow = win;
+                    app.Run(win);
+                }
+                finally
+                {
+                    try { Native.SetNativeTaskbarVisible(true); } catch { }
+                }
             }
         }
     }

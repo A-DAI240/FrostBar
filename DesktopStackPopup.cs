@@ -31,6 +31,7 @@ namespace FrostBar
         private TextBlock _searchPlaceholder;
         private Border _organizeBtn;
         private Border _undoBtn;
+        private bool _organizeRunning;
         private Border _backBtn;
         private TextBlock _subPathLabel;
         private Border _statusBanner;
@@ -196,11 +197,30 @@ namespace FrostBar
             _organizeBtn.MouseLeave += delegate { _organizeBtn.Opacity = 1.0; };
             _organizeBtn.MouseLeftButtonUp += delegate
             {
-                int moved, dirs;
-                string msg = DesktopOrganizer.OrganizeFolder(GetActiveFolderPath(), out moved, out dirs);
-                ShowStatusBanner(msg);
-                UpdateUndoVisibility();
-                ScanActiveFolder();
+                if (_organizeRunning) return;
+
+                string folder = GetActiveFolderPath();
+                MessageBoxResult answer = MessageBox.Show(
+                    "将把下面文件夹第一层的文件按类型移动到分类子文件夹：\n\n" + folder
+                        + "\n\n隐藏/系统文件、链接文件、当前壁纸和 FrostBar 自身文件会被跳过。整理后可以撤销。",
+                    "一键整理",
+                    MessageBoxButton.OKCancel,
+                    MessageBoxImage.Question);
+                if (answer != MessageBoxResult.OK) return;
+
+                _organizeRunning = true;
+                try
+                {
+                    int moved, dirs;
+                    string msg = DesktopOrganizer.OrganizeFolder(folder, out moved, out dirs);
+                    ShowStatusBanner(msg);
+                    UpdateUndoVisibility();
+                    ScanActiveFolder();
+                }
+                finally
+                {
+                    _organizeRunning = false;
+                }
             };
             tabs.Children.Add(_organizeBtn);
 

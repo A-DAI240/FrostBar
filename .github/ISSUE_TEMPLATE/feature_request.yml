@@ -1,0 +1,40 @@
+name: Feature request（功能建议）
+description: 提出新功能或交互改进建议
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 你遇到了什么问题
+      description: 先描述使用场景和痛点，而不只是想要的功能
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 希望 FrostBar 如何改进
+      description: 描述理想的交互方式；如有参考软件或截图，也可以一并说明
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 你试过哪些替代办法
+      description: 例如现有设置、快捷键或其他工具
+
+  - type: dropdown
+    id: scope
+    attributes:
+      label: 这项建议主要影响哪部分
+      options:
+        - 主任务栏
+        - 悬浮球
+        - Ctrl 径向轮盘
+        - 系统托盘
+        - 桌面抽屉与整理
+        - 宠物
+        - 设置与兼容性
+        - 其他

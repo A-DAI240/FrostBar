@@ -1,6 +1,11 @@
 # 个人本机配置文件与整理日志（避免泄露个人路径和桌面文件名）
 FrostBar.ini
+FrostBar.ini.bak
+FrostBar.ini.tmp
+FrostBar.ini.corrupt-*
+FrostBar.log.old
 last_organize.log
+last_organize.log.tmp
 
 # 编译产物与便携打包文件（建议上传至 GitHub Releases，而非直接提交进代码库）
 FrostBar.exe

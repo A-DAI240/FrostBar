@@ -689,6 +689,16 @@ namespace FrostBar
             finally { CloseHandle(hProc); }
         }
 
+        // Tracks what FrostBar actually did, independently of the saved setting.
+        // Exit paths use this so a config/actual-state mismatch cannot strand
+        // the native taskbar in a hidden state.
+        private static bool _nativeTaskbarHiddenByUs;
+
+        public static bool NativeTaskbarHiddenByUs
+        {
+            get { return _nativeTaskbarHiddenByUs; }
+        }
+
         public static void SetNativeTaskbarVisible(bool visible)
         {
             int cmd = visible ? SW_SHOW : SW_HIDE;
@@ -702,10 +712,22 @@ namespace FrostBar
                 if (sec == IntPtr.Zero) break;
                 ShowWindow(sec, cmd);
             }
+
+            _nativeTaskbarHiddenByUs = !visible;
+        }
+
+        public static void RestoreNativeTaskbarIfHiddenByUs()
+        {
+            if (_nativeTaskbarHiddenByUs)
+                SetNativeTaskbarVisible(true);
         }
 
         public static void EnforceNativeTaskbarHidden()
         {
+            // Claim responsibility even if a previous crashed instance already
+            // hid the taskbar, so this instance restores it on exit.
+            _nativeTaskbarHiddenByUs = true;
+
             IntPtr tray = FindWindow("Shell_TrayWnd", null);
             if (tray != IntPtr.Zero && IsWindowVisible(tray))
                 ShowWindow(tray, SW_HIDE);
@@ -1388,6 +1410,59 @@ namespace FrostBar
         }
     }
 
+    public static class FrostLog
+    {
+        private static readonly object SyncRoot = new object();
+        private const long MaxLogBytes = 1024 * 1024;
+
+        public static void Write(string message)
+        {
+            Write(message, null);
+        }
+
+        public static void Write(string message, Exception ex)
+        {
+            try
+            {
+                string line = string.Format("{0:yyyy-MM-dd HH:mm:ss} {1}{2}",
+                    DateTime.Now,
+                    message,
+                    ex == null ? "" : " | " + ex.GetType().Name + ": " + ex.Message);
+                lock (SyncRoot)
+                {
+                    if (!TryAppend(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "FrostBar.log"), line))
+                    {
+                        string dir = Path.Combine(
+                            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                            "FrostBar");
+                        Directory.CreateDirectory(dir);
+                        TryAppend(Path.Combine(dir, "FrostBar.log"), line);
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private static bool TryAppend(string path, string line)
+        {
+            try
+            {
+                if (File.Exists(path) && new FileInfo(path).Length > MaxLogBytes)
+                {
+                    string oldPath = path + ".old";
+                    if (File.Exists(oldPath)) File.Delete(oldPath);
+                    File.Move(path, oldPath);
+                }
+                File.AppendAllText(path, line + Environment.NewLine, Encoding.UTF8);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+    }
+
     public static class DesktopOrganizer
     {
         private static readonly string UndoLogPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "last_organize.log");
@@ -1423,8 +1498,97 @@ namespace FrostBar
 
         public static bool CanUndo()
         {
-            try { return File.Exists(UndoLogPath) && new FileInfo(UndoLogPath).Length > 0; }
-            catch { return false; }
+            try
+            {
+                if (!File.Exists(UndoLogPath)) return false;
+                foreach (string line in File.ReadAllLines(UndoLogPath, Encoding.UTF8))
+                {
+                    if (!string.IsNullOrEmpty(line) && line[0] != '#' && line.IndexOf('|') > 0)
+                        return true;
+                }
+                return false;
+            }
+            catch (Exception ex)
+            {
+                FrostLog.Write("读取整理撤销记录失败", ex);
+                return false;
+            }
+        }
+
+        private static List<List<string>> ReadUndoBatches()
+        {
+            List<List<string>> batches = new List<List<string>>();
+            if (!File.Exists(UndoLogPath)) return batches;
+
+            List<string> current = null;
+            foreach (string line in File.ReadAllLines(UndoLogPath, Encoding.UTF8))
+            {
+                if (line.StartsWith("#batch ", StringComparison.Ordinal))
+                {
+                    current = new List<string>();
+                    current.Add(line);
+                    batches.Add(current);
+                }
+                else if (!string.IsNullOrEmpty(line))
+                {
+                    if (current == null)
+                    {
+                        // Legacy single-batch log written by older versions.
+                        current = new List<string>();
+                        batches.Add(current);
+                    }
+                    current.Add(line);
+                }
+            }
+            return batches;
+        }
+
+        private static bool WriteUndoBatches(List<List<string>> batches)
+        {
+            try
+            {
+                if (batches.Count == 0)
+                {
+                    if (File.Exists(UndoLogPath)) File.Delete(UndoLogPath);
+                    return true;
+                }
+
+                List<string> lines = new List<string>();
+                foreach (List<string> batch in batches) lines.AddRange(batch);
+
+                string tmpPath = UndoLogPath + ".tmp";
+                File.WriteAllLines(tmpPath, lines.ToArray(), Encoding.UTF8);
+                if (File.Exists(UndoLogPath))
+                    File.Replace(tmpPath, UndoLogPath, null);
+                else
+                    File.Move(tmpPath, UndoLogPath);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                FrostLog.Write("写入整理撤销记录失败", ex);
+                return false;
+            }
+        }
+
+        private static bool IsFrostBarOwnFile(string path)
+        {
+            string name = Path.GetFileName(path);
+            if (string.Equals(path, UndoLogPath, StringComparison.OrdinalIgnoreCase)) return true;
+
+            string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+            string dir = Path.GetDirectoryName(path);
+            if (!string.Equals(dir, baseDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                    StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            return string.Equals(name, "FrostBar.ini", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(name, "FrostBar.ini.bak", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(name, "FrostBar.ini.tmp", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(name, "FrostBar.log", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(name, "FrostBar.log.old", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(name, "last_organize.log", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(name, "恢复原生任务栏.bat", StringComparison.OrdinalIgnoreCase);
         }
 
         private static string GetActiveWallpaperPath()
@@ -1446,53 +1610,152 @@ namespace FrostBar
             if (string.IsNullOrEmpty(folderPath) || !Directory.Exists(folderPath))
                 return "目标文件夹不存在";
 
-            string activeWallpaper = GetActiveWallpaperPath();
-            string selfExe = Process.GetCurrentProcess().MainModule.FileName;
-            List<string> moveLog = new List<string>();
-            HashSet<string> touchedFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
             try
             {
-                string[] files = Directory.GetFiles(folderPath);
-                foreach (string src in files)
+                if ((File.GetAttributes(folderPath) & FileAttributes.ReparsePoint) != 0)
+                    return "目标是链接文件夹，为避免误移链接外文件，已取消整理";
+            }
+            catch (Exception ex)
+            {
+                FrostLog.Write("检查整理目标文件夹失败: " + folderPath, ex);
+                return "无法确认目标文件夹状态，已取消整理";
+            }
+
+            string activeWallpaper = GetActiveWallpaperPath();
+            string selfExe = null;
+            try { selfExe = Process.GetCurrentProcess().MainModule.FileName; } catch { }
+
+            List<string> plannedSrc = new List<string>();
+            List<string> plannedDst = new List<string>();
+            List<string> createdDirs = new List<string>();
+            int skippedCount = 0;
+
+            string[] files;
+            try
+            {
+                files = Directory.GetFiles(folderPath);
+            }
+            catch (Exception ex)
+            {
+                FrostLog.Write("读取整理目标文件夹失败: " + folderPath, ex);
+                return "无法读取目标文件夹，已取消整理";
+            }
+
+            foreach (string src in files)
+            {
+                try
                 {
-                    try
+                    string name = Path.GetFileName(src);
+                    if (string.Equals(name, "desktop.ini", StringComparison.OrdinalIgnoreCase)) { skippedCount++; continue; }
+
+                    FileAttributes attr = File.GetAttributes(src);
+                    if ((attr & FileAttributes.Hidden) != 0
+                        || (attr & FileAttributes.System) != 0
+                        || (attr & FileAttributes.ReparsePoint) != 0)
                     {
-                        string name = Path.GetFileName(src);
-                        if (string.Equals(name, "desktop.ini", StringComparison.OrdinalIgnoreCase)) continue;
-                        FileAttributes attr = File.GetAttributes(src);
-                        if ((attr & FileAttributes.Hidden) != 0 || (attr & FileAttributes.System) != 0) continue;
-
-                        // Never move the active desktop wallpaper or running FrostBar exe
-                        if (!string.IsNullOrEmpty(activeWallpaper) && string.Equals(src, activeWallpaper, StringComparison.OrdinalIgnoreCase)) continue;
-                        if (!string.IsNullOrEmpty(selfExe) && string.Equals(src, selfExe, StringComparison.OrdinalIgnoreCase)) continue;
-
-                        string ext = Path.GetExtension(src) ?? "";
-                        string category;
-                        if (!ExtToCategory.TryGetValue(ext, out category))
-                            category = "其他文件";
-
-                        string catDir = Path.Combine(folderPath, category);
-                        if (!Directory.Exists(catDir)) Directory.CreateDirectory(catDir);
-
-                        string dst = GetUniqueDestPath(catDir, name);
-                        File.Move(src, dst);
-                        moveLog.Add(src + "|" + dst);
-                        touchedFolders.Add(catDir);
-                        movedCount++;
+                        skippedCount++;
+                        continue;
                     }
-                    catch { }
+
+                    // Never move the active wallpaper, FrostBar itself, or its
+                    // config/log/undo files when the portable folder is organized.
+                    if (!string.IsNullOrEmpty(activeWallpaper)
+                        && string.Equals(src, activeWallpaper, StringComparison.OrdinalIgnoreCase)) { skippedCount++; continue; }
+                    if (!string.IsNullOrEmpty(selfExe)
+                        && string.Equals(src, selfExe, StringComparison.OrdinalIgnoreCase)) { skippedCount++; continue; }
+                    if (IsFrostBarOwnFile(src)) { skippedCount++; continue; }
+
+                    string ext = Path.GetExtension(src) ?? "";
+                    string category;
+                    if (!ExtToCategory.TryGetValue(ext, out category))
+                        category = "其他文件";
+
+                    string catDir = Path.Combine(folderPath, category);
+                    if (Directory.Exists(catDir)
+                        && (File.GetAttributes(catDir) & FileAttributes.ReparsePoint) != 0)
+                    {
+                        // A pre-planted junction/symlink must not redirect
+                        // organized files outside the chosen folder.
+                        skippedCount++;
+                        continue;
+                    }
+                    if (!Directory.Exists(catDir) && !createdDirs.Contains(catDir))
+                        createdDirs.Add(catDir);
+
+                    string dst = GetUniqueDestPath(catDir, name);
+                    if (plannedDst.Contains(dst)) { skippedCount++; continue; }
+
+                    plannedSrc.Add(src);
+                    plannedDst.Add(dst);
+                }
+                catch (Exception ex)
+                {
+                    skippedCount++;
+                    FrostLog.Write("规划整理文件失败: " + src, ex);
                 }
             }
-            catch { }
+
+            if (plannedSrc.Count == 0)
+                return skippedCount > 0
+                    ? string.Format("没有可整理的文件（跳过 {0} 个受保护或链接文件）", skippedCount)
+                    : "当前文件夹已经很整洁，无需整理";
+
+            // Persist the undo batch BEFORE moving anything. If this fails,
+            // abort instead of moving files with no way back.
+            List<List<string>> batches;
+            try
+            {
+                batches = ReadUndoBatches();
+            }
+            catch (Exception ex)
+            {
+                FrostLog.Write("读取整理撤销记录失败", ex);
+                return "无法读取撤销记录，已取消整理，未移动任何文件";
+            }
+
+            List<string> batch = new List<string>();
+            batch.Add("#batch " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
+            foreach (string dir in createdDirs) batch.Add("#created|" + dir);
+            for (int i = 0; i < plannedSrc.Count; i++)
+                batch.Add(plannedSrc[i] + "|" + plannedDst[i]);
+            batches.Add(batch);
+
+            if (!WriteUndoBatches(batches))
+                return "无法写入撤销记录，已取消整理，未移动任何文件";
+
+            HashSet<string> touchedFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            int failedCount = 0;
+            for (int i = 0; i < plannedSrc.Count; i++)
+            {
+                try
+                {
+                    string catDir = Path.GetDirectoryName(plannedDst[i]);
+                    if (!Directory.Exists(catDir)) Directory.CreateDirectory(catDir);
+                    File.Move(plannedSrc[i], plannedDst[i]);
+                    touchedFolders.Add(catDir);
+                    movedCount++;
+                }
+                catch (Exception ex)
+                {
+                    failedCount++;
+                    FrostLog.Write("整理移动文件失败: " + plannedSrc[i] + " -> " + plannedDst[i], ex);
+                }
+            }
 
             folderCount = touchedFolders.Count;
-            if (moveLog.Count > 0)
+
+            if (movedCount == 0)
             {
-                try { File.WriteAllLines(UndoLogPath, moveLog.ToArray(), Encoding.UTF8); } catch { }
-                return string.Format("已整理 {0} 个文件到 {1} 个分类文件夹", movedCount, folderCount);
+                // Nothing actually moved; drop the batch we just recorded.
+                batches.RemoveAt(batches.Count - 1);
+                WriteUndoBatches(batches);
+                return string.Format("整理失败，{0} 个文件未能移动，未改变原文件位置", failedCount);
             }
-            return "当前文件夹已经很整洁，无需整理";
+
+            string message = string.Format("已整理 {0} 个文件到 {1} 个分类文件夹", movedCount, folderCount);
+            if (failedCount > 0) message += string.Format("；{0} 个未能移动", failedCount);
+            if (skippedCount > 0) message += string.Format("；跳过 {0} 个受保护或链接文件", skippedCount);
+            return message;
         }
 
         public static string UndoLastOrganize(out int restoredCount)
@@ -1500,56 +1763,117 @@ namespace FrostBar
             restoredCount = 0;
             if (!CanUndo()) return "暂无可撤销的整理记录";
 
-            HashSet<string> candidateDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            List<List<string>> batches;
             try
             {
-                string[] lines = File.ReadAllLines(UndoLogPath, Encoding.UTF8);
-                for (int i = lines.Length - 1; i >= 0; i--)
-                {
-                    string line = lines[i];
-                    int sep = line.IndexOf('|');
-                    if (sep <= 0) continue;
-                    string origSrc = line.Substring(0, sep);
-                    string movedDst = line.Substring(sep + 1);
-                    if (File.Exists(movedDst))
-                    {
-                        try
-                        {
-                            string parentDir = Path.GetDirectoryName(movedDst);
-                            if (!string.IsNullOrEmpty(parentDir)) candidateDirs.Add(parentDir);
-
-                            string target = File.Exists(origSrc)
-                                ? GetUniqueDestPath(Path.GetDirectoryName(origSrc), Path.GetFileName(origSrc))
-                                : origSrc;
-                            File.Move(movedDst, target);
-                            restoredCount++;
-                        }
-                        catch { }
-                    }
-                }
-
-                // Clean up now-empty auto-created category folders
-                foreach (string dir in candidateDirs)
-                {
-                    try
-                    {
-                        if (Directory.Exists(dir) &&
-                            Directory.GetFiles(dir).Length == 0 &&
-                            Directory.GetDirectories(dir).Length == 0)
-                        {
-                            Directory.Delete(dir, false);
-                        }
-                    }
-                    catch { }
-                }
-
-                try { File.Delete(UndoLogPath); } catch { }
+                batches = ReadUndoBatches();
             }
-            catch { }
+            catch (Exception ex)
+            {
+                FrostLog.Write("读取整理撤销记录失败", ex);
+                return "无法读取撤销记录，未移动任何文件";
+            }
+            if (batches.Count == 0) return "暂无可撤销的整理记录";
 
-            return restoredCount > 0
-                ? string.Format("已撤销整理，恢复 {0} 个文件原位", restoredCount)
-                : "文件已移动或删除，无需恢复";
+            List<string> batch = batches[batches.Count - 1];
+            List<string> createdDirs = new List<string>();
+            List<string> entries = new List<string>();
+            foreach (string line in batch)
+            {
+                if (line.StartsWith("#created|", StringComparison.Ordinal))
+                    createdDirs.Add(line.Substring("#created|".Length));
+                else if (!string.IsNullOrEmpty(line) && line[0] != '#')
+                    entries.Add(line);
+            }
+
+            List<string> remainingEntries = new List<string>();
+            int failedCount = 0;
+            int missingCount = 0;
+
+            for (int i = entries.Count - 1; i >= 0; i--)
+            {
+                string line = entries[i];
+                int sep = line.IndexOf('|');
+                if (sep <= 0) continue;
+                string origSrc = line.Substring(0, sep);
+                string movedDst = line.Substring(sep + 1);
+
+                if (!File.Exists(movedDst))
+                {
+                    if (File.Exists(origSrc))
+                    {
+                        // Never moved, or already restored by hand.
+                        continue;
+                    }
+                    missingCount++;
+                    remainingEntries.Insert(0, line);
+                    continue;
+                }
+
+                try
+                {
+                    string parentDir = Path.GetDirectoryName(origSrc);
+                    if (!string.IsNullOrEmpty(parentDir) && !Directory.Exists(parentDir))
+                        Directory.CreateDirectory(parentDir);
+
+                    string target = File.Exists(origSrc)
+                        ? GetUniqueDestPath(parentDir, Path.GetFileName(origSrc))
+                        : origSrc;
+                    File.Move(movedDst, target);
+                    restoredCount++;
+                }
+                catch (Exception ex)
+                {
+                    failedCount++;
+                    remainingEntries.Insert(0, line);
+                    FrostLog.Write("撤销整理失败: " + movedDst + " -> " + origSrc, ex);
+                }
+            }
+
+            // Only remove category folders this batch created, and only
+            // when they are empty. Pre-existing user folders stay untouched.
+            foreach (string dir in createdDirs)
+            {
+                try
+                {
+                    if (Directory.Exists(dir)
+                        && (File.GetAttributes(dir) & FileAttributes.ReparsePoint) == 0
+                        && Directory.GetFiles(dir).Length == 0
+                        && Directory.GetDirectories(dir).Length == 0)
+                    {
+                        Directory.Delete(dir, false);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    FrostLog.Write("清理整理分类文件夹失败: " + dir, ex);
+                }
+            }
+
+            batches.RemoveAt(batches.Count - 1);
+            if (remainingEntries.Count > 0)
+            {
+                List<string> remainingBatch = new List<string>();
+                remainingBatch.Add("#batch " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " (partial undo)");
+                foreach (string dir in createdDirs) remainingBatch.Add("#created|" + dir);
+                remainingBatch.AddRange(remainingEntries);
+                batches.Add(remainingBatch);
+            }
+
+            bool saved = WriteUndoBatches(batches);
+
+            string message;
+            if (restoredCount > 0)
+                message = string.Format("已撤销整理，恢复 {0} 个文件原位", restoredCount);
+            else if (failedCount == 0 && missingCount == 0)
+                message = "文件已在原位，无需恢复";
+            else
+                message = "未能恢复文件";
+
+            if (failedCount > 0) message += string.Format("；{0} 个恢复失败，记录已保留可重试", failedCount);
+            if (missingCount > 0) message += string.Format("；{0} 个文件未找到，记录已保留", missingCount);
+            if (!saved) message += "；撤销记录更新失败，请查看 FrostBar.log";
+            return message;
         }
 
         private static string GetUniqueDestPath(string dir, string fileName)
@@ -1667,9 +1991,55 @@ namespace FrostBar
             PinnedPaths = new List<string>();
         }
 
+        private static string _resolvedConfigPath;
+
         public static string ConfigPath
         {
-            get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "FrostBar.ini"); }
+            get
+            {
+                if (_resolvedConfigPath != null) return _resolvedConfigPath;
+
+                string portablePath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "FrostBar.ini");
+                if (File.Exists(portablePath) || IsDirectoryWritable(AppDomain.CurrentDomain.BaseDirectory))
+                {
+                    _resolvedConfigPath = portablePath;
+                    return _resolvedConfigPath;
+                }
+
+                // Installed into a read-only location (e.g. Program Files):
+                // fall back to per-user AppData instead of silently losing
+                // every setting change.
+                try
+                {
+                    string dir = Path.Combine(
+                        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                        "FrostBar");
+                    Directory.CreateDirectory(dir);
+                    _resolvedConfigPath = Path.Combine(dir, "FrostBar.ini");
+                }
+                catch (Exception ex)
+                {
+                    FrostLog.Write("无法创建 AppData 配置目录，回退到便携路径", ex);
+                    _resolvedConfigPath = portablePath;
+                }
+                return _resolvedConfigPath;
+            }
+        }
+
+        private static bool IsDirectoryWritable(string dir)
+        {
+            string probe = Path.Combine(dir, ".frostbar-write-test-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                File.WriteAllText(probe, "ok");
+                File.Delete(probe);
+                return true;
+            }
+            catch
+            {
+                try { if (File.Exists(probe)) File.Delete(probe); } catch { }
+                return false;
+            }
         }
 
         public bool IsLightTheme { get { return Theme == FrostTheme.Light; } }
@@ -1742,18 +2112,54 @@ namespace FrostBar
                     else if (key == "RadialTrigger") { RadialTriggerMode rt; if (Enum.TryParse<RadialTriggerMode>(val, true, out rt)) cfg.RadialTrigger = rt; }
                     else if (key.StartsWith("Pinned"))
                     {
-                        if (!string.IsNullOrEmpty(val) && File.Exists(val) && !ContainsPath(cfg.PinnedPaths, val))
+                        // Keep entries whose target is temporarily unavailable
+                        // (removable/network drive) instead of discarding them
+                        // permanently on the next save.
+                        if (!string.IsNullOrEmpty(val) && !ContainsPath(cfg.PinnedPaths, val))
                             cfg.PinnedPaths.Add(val);
                     }
                 }
+
+                // Enum.TryParse also accepts undefined numeric values such as
+                // "999"; reset those to defaults instead of running with an
+                // invalid mode. Coordinates must be finite numbers.
+                if (!Enum.IsDefined(typeof(FrostTheme), cfg.Theme)) cfg.Theme = FrostTheme.Dark;
+                if (!Enum.IsDefined(typeof(BarAnchorMode), cfg.AnchorMode)) cfg.AnchorMode = BarAnchorMode.BottomCenter;
+                if (!Enum.IsDefined(typeof(AutoHideMode), cfg.AutoHide)) cfg.AutoHide = AutoHideMode.Off;
+                if (!Enum.IsDefined(typeof(HoverEffectMode), cfg.HoverEffect)) cfg.HoverEffect = HoverEffectMode.DockWave;
+                if (!Enum.IsDefined(typeof(CatCoatStyle), cfg.CatCoat)) cfg.CatCoat = CatCoatStyle.CreamOrange;
+                if (!Enum.IsDefined(typeof(OrbShapeMode), cfg.OrbShape)) cfg.OrbShape = OrbShapeMode.Pill;
+                if (!Enum.IsDefined(typeof(RadialTriggerMode), cfg.RadialTrigger)) cfg.RadialTrigger = RadialTriggerMode.HoldCtrl;
+                if (double.IsNaN(cfg.CustomLeft) || double.IsInfinity(cfg.CustomLeft)) cfg.CustomLeft = -1;
+                if (double.IsNaN(cfg.CustomTop) || double.IsInfinity(cfg.CustomTop)) cfg.CustomTop = -1;
+                if (double.IsNaN(cfg.OrbLeft) || double.IsInfinity(cfg.OrbLeft)) cfg.OrbLeft = -1;
+                if (double.IsNaN(cfg.OrbTop) || double.IsInfinity(cfg.OrbTop)) cfg.OrbTop = -1;
+
+                // CatPack is a folder name under Pets\, never a path.
+                cfg.CatPack = string.IsNullOrEmpty(cfg.CatPack)
+                    ? "Cat3D"
+                    : Path.GetFileName(cfg.CatPack.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                if (string.IsNullOrEmpty(cfg.CatPack) || cfg.CatPack == "." || cfg.CatPack == "..")
+                    cfg.CatPack = "Cat3D";
             }
-            catch { }
+            catch (Exception ex)
+            {
+                FrostLog.Write("读取配置文件失败，使用默认配置: " + ConfigPath, ex);
+                try
+                {
+                    string corruptPath = ConfigPath + ".corrupt-" + DateTime.Now.ToString("yyyyMMddHHmmss");
+                    if (File.Exists(ConfigPath) && !File.Exists(corruptPath))
+                        File.Copy(ConfigPath, corruptPath);
+                }
+                catch { }
+            }
 
             return cfg;
         }
 
-        public void Save()
+        public bool Save()
         {
+            string tmpPath = ConfigPath + ".tmp";
             try
             {
                 List<string> lines = new List<string>();
@@ -1794,9 +2200,29 @@ namespace FrostBar
                 lines.Add("RadialTrigger=" + RadialTrigger.ToString());
                 for (int i = 0; i < PinnedPaths.Count; i++)
                     lines.Add(string.Format("Pinned{0}={1}", i, PinnedPaths[i]));
-                File.WriteAllLines(ConfigPath, lines.ToArray(), Encoding.UTF8);
+
+                // Write to a temp file first, then replace, keeping the
+                // previous config as .bak. A crash mid-save can no longer
+                // leave a truncated ini behind.
+                File.WriteAllLines(tmpPath, lines.ToArray(), Encoding.UTF8);
+                if (File.Exists(ConfigPath))
+                {
+                    string bakPath = ConfigPath + ".bak";
+                    if (File.Exists(bakPath)) File.Delete(bakPath);
+                    File.Replace(tmpPath, ConfigPath, bakPath);
+                }
+                else
+                {
+                    File.Move(tmpPath, ConfigPath);
+                }
+                return true;
             }
-            catch { }
+            catch (Exception ex)
+            {
+                FrostLog.Write("保存配置文件失败: " + ConfigPath, ex);
+                try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+                return false;
+            }
         }
 
         private void ImportDefaultPinnedApps()

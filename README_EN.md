@@ -33,21 +33,7 @@ Most modern Windows dock/beautification apps run on Electron or WebView2, consum
 | **Dependencies** | **Zero external dependencies · Portable** (uses built-in Win10 .NET 4.x) | Heavy installers & bundled runtimes |
 | **Frame Rate & GPU** | **Zero live blur shader cost** (pre-blurred optical backdrop, 144Hz smooth) | High GPU/CPU overhead during gaming |
 | **Win10 Rounded Corners** | **True per-pixel anti-aliased rounding** (`0–28px`, zero outer box) | Frequent DWM square-corner bleed |
-| **Safety & Transparency** | Auto-restores native taskbar on exit/crash + 2-second `build.bat` from source | Closed binaries or invasive hooks |
-
----
-
-## ✨ Preview
-
-<!-- Drop your desktop screenshots / GIFs into docs/ and uncomment below:
-| Horizontal Frosted Dock + 3D Chibi Cat | Vertical Side Snap + Smooth Wheel Scroll |
-| :---: | :---: |
-| ![Horizontal](docs/preview_horizontal.png) | ![Vertical](docs/preview_vertical.png) |
-
-| Multi-Shape Floating Orb + Ctrl Radial Wheel | Desktop Drawer + Safe Auto-Organize |
-| :---: | :---: |
-| ![Orb & Wheel](docs/preview_orb_wheel.png) | ![Desktop Drawer](docs/preview_desktop_stack.png) |
--->
+| **Safety & Transparency** | Restores the native taskbar on normal exit, includes an emergency restore script, and can be built from source with `build.bat` | Closed binaries or invasive hooks |
 
 ---
 
@@ -87,11 +73,11 @@ Most modern Windows dock/beautification apps run on Electron or WebView2, consum
 
 ## 📦 Quick Start
 
-1. Download `FrostBar-Portable.zip` from **[Releases](../../releases)**.
+1. Download the latest portable ZIP from **[Releases](../../releases)**.
 2. Extract anywhere (e.g., `D:\FrostBar`) and double-click `FrostBar.exe` — completely portable, zero installation required.
 3. Optional: Enable **Auto-Start** and **Hide Native Win10 Taskbar** in `Settings → Interaction`.
 
-> **SmartScreen Note**: FrostBar is an unsigned open-source hobby project. If Windows SmartScreen warns on first run, click **More info → Run anyway**, or compile directly from source in 2 seconds using `build.bat`.
+> **SmartScreen Note**: FrostBar is an unsigned open-source hobby project. If Windows SmartScreen warns on first run, click **More info → Run anyway**, or compile it yourself from source using `build.bat`.
 
 ---
 
@@ -100,10 +86,12 @@ Most modern Windows dock/beautification apps run on Electron or WebView2, consum
 No Visual Studio or .NET SDK needed — compiles natively with Windows 10's built-in `.NET Framework 4.x` `csc.exe`:
 
 ```bat
-git clone https://github.com/<your-username>/FrostBar.git
+git clone https://github.com/A-DAI240/FrostBar.git
 cd FrostBar
 build.bat
 ```
+
+The build produces `FrostBar.exe` in the repository root. Pet artwork lives in `Pets/` and must be included alongside the executable in portable packages.
 
 ---
 

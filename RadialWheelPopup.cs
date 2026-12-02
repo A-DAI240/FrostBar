@@ -44,7 +44,9 @@ namespace FrostBar
         private Native.LowLevelKeyboardProc _proc;
         private DispatcherTimer _holdTimer;
 
-        private bool _ctrlDown = false;
+        private bool _leftCtrlDown = false;
+        private bool _rightCtrlDown = false;
+        private bool _ctrlDown { get { return _leftCtrlDown || _rightCtrlDown; } }
         private bool _chordDirty = false;
         private bool _wheelTriggered = false;
         private DateTime _ctrlDownTime = DateTime.MinValue;
@@ -81,6 +83,11 @@ namespace FrostBar
             Install();
         }
 
+        public bool IsInstalled
+        {
+            get { return _hookId != IntPtr.Zero; }
+        }
+
         private void Install()
         {
             try
@@ -92,8 +99,16 @@ namespace FrostBar
                     IntPtr hMod = Native.GetModuleHandle(curModule.ModuleName);
                     _hookId = Native.SetWindowsHookEx(Native.WH_KEYBOARD_LL, _proc, hMod, 0);
                 }
+                if (_hookId == IntPtr.Zero)
+                {
+                    FrostLog.Write("Ctrl 径向轮盘键盘钩子注册失败，Win32 错误码 "
+                        + Marshal.GetLastWin32Error().ToString());
+                }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                FrostLog.Write("Ctrl 径向轮盘键盘钩子注册异常", ex);
+            }
         }
 
         private IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam)
@@ -102,15 +117,28 @@ namespace FrostBar
             {
                 int msg = wParam.ToInt32();
                 int vk = Marshal.ReadInt32(lParam);
-                bool isCtrl = (vk == Native.VK_LCONTROL || vk == Native.VK_RCONTROL || vk == Native.VK_CONTROL);
+                int flags = Marshal.ReadInt32(lParam, 8);
+
+                // Ignore synthetic keystrokes (LLKHF_INJECTED /
+                // LLKHF_LOWER_IL_INJECTED), including FrostBar's own
+                // SendInput shortcuts, so automation cannot trigger the wheel.
+                if ((flags & 0x12) != 0)
+                    return Native.CallNextHookEx(_hookId, nCode, wParam, lParam);
+
+                bool isLeftCtrl = (vk == Native.VK_LCONTROL);
+                bool isRightCtrl = (vk == Native.VK_RCONTROL);
+                bool isCtrl = (isLeftCtrl || isRightCtrl || vk == Native.VK_CONTROL);
 
                 if (msg == Native.WM_KEYDOWN || msg == Native.WM_SYSKEYDOWN)
                 {
                     if (isCtrl)
                     {
-                        if (!_ctrlDown)
+                        bool wasDown = _ctrlDown;
+                        if (isRightCtrl) _rightCtrlDown = true;
+                        else _leftCtrlDown = true;
+
+                        if (!wasDown)
                         {
-                            _ctrlDown = true;
                             _chordDirty = false;
                             _ctrlDownTime = DateTime.UtcNow;
 
@@ -129,6 +157,21 @@ namespace FrostBar
                                 _dispatcher.BeginInvoke(new Action(delegate { _holdTimer.Stop(); _holdTimer.Start(); }));
                             }
                         }
+                    }
+                    else if (vk == Native.VK_ESCAPE && _wheelTriggered)
+                    {
+                        // Esc cancels the open wheel and is swallowed, so it
+                        // does not also reach (and possibly close) the
+                        // foreground app's dialog. This applies whether or
+                        // not Ctrl is still held.
+                        _wheelTriggered = false;
+                        _chordDirty = true;
+                        _dispatcher.BeginInvoke(new Action(delegate
+                        {
+                            _holdTimer.Stop();
+                            if (_onTriggerCancel != null) _onTriggerCancel();
+                        }));
+                        return new IntPtr(1);
                     }
                     else
                     {
@@ -151,32 +194,35 @@ namespace FrostBar
                                 if (wasOpen && _onTriggerCancel != null) _onTriggerCancel();
                             }));
                         }
-                        else if (vk == Native.VK_ESCAPE && _wheelTriggered)
-                        {
-                            _wheelTriggered = false;
-                            _dispatcher.BeginInvoke(new Action(delegate { if (_onTriggerCancel != null) _onTriggerCancel(); }));
-                        }
                     }
                 }
                 else if (msg == Native.WM_KEYUP || msg == Native.WM_SYSKEYUP)
                 {
-                    if (isCtrl && _ctrlDown)
+                    if (isCtrl)
                     {
-                        _ctrlDown = false;
-                        double heldMs = (DateTime.UtcNow - _ctrlDownTime).TotalMilliseconds;
-                        bool wasCleanTap = (!_chordDirty && !_wheelTriggered && heldMs < 280);
-                        if (wasCleanTap) _lastCleanCtrlTapTime = DateTime.UtcNow;
-                        else _lastCleanCtrlTapTime = DateTime.MinValue;
+                        if (isRightCtrl) _rightCtrlDown = false;
+                        else _leftCtrlDown = false;
 
-                        bool wasOpen = _wheelTriggered;
-                        _wheelTriggered = false;
-                        _chordDirty = false;
-
-                        _dispatcher.BeginInvoke(new Action(delegate
+                        // Only the release of the LAST held Ctrl counts.
+                        // Releasing one of two held Ctrls must not execute
+                        // the wheel while the other is still down.
+                        if (!_ctrlDown)
                         {
-                            _holdTimer.Stop();
-                            if (wasOpen && _onTriggerRelease != null) _onTriggerRelease();
-                        }));
+                            double heldMs = (DateTime.UtcNow - _ctrlDownTime).TotalMilliseconds;
+                            bool wasCleanTap = (!_chordDirty && !_wheelTriggered && heldMs < 280);
+                            if (wasCleanTap) _lastCleanCtrlTapTime = DateTime.UtcNow;
+                            else _lastCleanCtrlTapTime = DateTime.MinValue;
+
+                            bool wasOpen = _wheelTriggered;
+                            _wheelTriggered = false;
+                            _chordDirty = false;
+
+                            _dispatcher.BeginInvoke(new Action(delegate
+                            {
+                                _holdTimer.Stop();
+                                if (wasOpen && _onTriggerRelease != null) _onTriggerRelease();
+                            }));
+                        }
                     }
                 }
             }
