@@ -1,0 +1,64 @@
+name: Build
+
+on:
+  push:
+    branches: [main, "improve/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Build FrostBar
+        shell: cmd
+        run: build.bat
+
+      - name: Package portable build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          if (-not (Test-Path -LiteralPath 'FrostBar.exe')) {
+            throw 'FrostBar.exe was not produced by build.bat.'
+          }
+
+          $packageDir = Join-Path $PWD 'dist\FrostBar'
+          New-Item -ItemType Directory -Force -Path $packageDir | Out-Null
+
+          Copy-Item -LiteralPath 'FrostBar.exe' -Destination $packageDir
+          Copy-Item -LiteralPath 'LICENSE' -Destination $packageDir
+          Copy-Item -LiteralPath 'README.md' -Destination $packageDir
+          Copy-Item -LiteralPath 'README_EN.md' -Destination $packageDir
+          Copy-Item -LiteralPath '恢复原生任务栏.bat' -Destination $packageDir
+          Copy-Item -LiteralPath 'Pets' -Destination $packageDir -Recurse
+
+          $zipPath = Join-Path $PWD 'FrostBar-Portable.zip'
+          Compress-Archive -Path (Join-Path $packageDir '*') -DestinationPath $zipPath -Force
+
+          $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  FrostBar-Portable.zip" | Set-Content -LiteralPath 'FrostBar-Portable.zip.sha256' -Encoding ascii
+
+          Get-Item -LiteralPath 'FrostBar.exe', $zipPath |
+            Select-Object Name, Length |
+            Format-Table -AutoSize
+
+      - name: Upload portable build
+        uses: actions/upload-artifact@v4
+        with:
+          name: FrostBar-Portable-${{ github.sha }}
+          path: |
+            FrostBar-Portable.zip
+            FrostBar-Portable.zip.sha256
+          if-no-files-found: error
