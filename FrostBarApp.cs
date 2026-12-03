@@ -170,6 +170,7 @@ namespace FrostBar
         private WindowPreviewPopup _previewPopup;
         private SystemTrayPopup _trayPopup;
         private AllAppsPopup _allAppsPopup;
+        private StartMenuPopup _startMenuPopup;
         private FloatingOrbWindow _orbWindow;
         private RadialWheelPopup _radialWheel;
         private GlobalCtrlMonitor _ctrlMonitor;
@@ -462,8 +463,24 @@ namespace FrostBar
             {
                 e.Handled = true;
                 _tip.Hide();
-                CloseAllPopups();
-                Native.OpenNativeStartMenu();
+                if (_cfg.UseCustomStartMenu)
+                {
+                    if (_startMenuPopup != null && _startMenuPopup.IsShowingOrOpen)
+                    {
+                        _startMenuPopup.CloseAnimated();
+                    }
+                    else
+                    {
+                        CloseAllPopups();
+                        RefreshWindows(false);
+                        EnsureStartMenu().OpenNear(_items, BuildPopupAnchor(_startBtn));
+                    }
+                }
+                else
+                {
+                    CloseAllPopups();
+                    Native.OpenNativeStartMenu();
+                }
             };
             _startBtn.MouseRightButtonUp += delegate (object s, MouseButtonEventArgs e)
             {
@@ -471,7 +488,7 @@ namespace FrostBar
                 _tip.Hide();
                 Native.SendWinCombo(Native.VK_X);
             };
-            _startBtn.MouseEnter += delegate { ShowControlTip("start", "Windows 开始菜单（右键高级菜单）", _startBtn); };
+            _startBtn.MouseEnter += delegate { ShowControlTip("start", "开始菜单（右键高级菜单）", _startBtn); };
             _leftZone.Children.Add(_startBtn);
 
             _divLeft = MakeDivider();
@@ -1365,6 +1382,33 @@ namespace FrostBar
             return _allAppsPopup;
         }
 
+        private StartMenuPopup EnsureStartMenu()
+        {
+            if (_startMenuPopup == null)
+            {
+                _startMenuPopup = new StartMenuPopup(
+                    _cfg,
+                    delegate (DockItemView it)
+                    {
+                        // From Start, clicking a running app should bring it
+                        // forward, never minimize it like a taskbar toggle.
+                        if (it.IsRunning && it.Windows.Count == 1)
+                        {
+                            WindowEntry w = it.Windows[0];
+                            if (Native.IsIconic(w.Hwnd)) Native.ShowWindow(w.Hwnd, Native.SW_RESTORE);
+                            Native.SetForegroundWindow(w.Hwnd);
+                            RefreshWindows(false);
+                        }
+                        else
+                        {
+                            HandleItemLeftClick(it);
+                        }
+                    },
+                    delegate { Native.OpenNativeStartMenu(); });
+            }
+            return _startMenuPopup;
+        }
+
         private RadialWheelPopup EnsureRadialWheel()
         {
             if (_radialWheel == null)
@@ -1406,6 +1450,7 @@ namespace FrostBar
             if (_settingsPopup != null && _settingsPopup.IsShowingOrOpen) return true;
             if (_trayPopup != null && _trayPopup.IsShowingOrOpen) return true;
             if (_allAppsPopup != null && _allAppsPopup.IsShowingOrOpen) return true;
+            if (_startMenuPopup != null && _startMenuPopup.IsShowingOrOpen) return true;
             if (includePreview && _previewPopup != null && _previewPopup.IsShowingOrOpen) return true;
             return false;
         }
@@ -1443,6 +1488,7 @@ namespace FrostBar
             if (_previewPopup != null && _previewPopup.IsShowingOrOpen) _previewPopup.CloseAnimated();
             if (_trayPopup != null && _trayPopup.IsShowingOrOpen) _trayPopup.CloseAnimated();
             if (_allAppsPopup != null && _allAppsPopup.IsShowingOrOpen) _allAppsPopup.CloseAnimated();
+            if (_startMenuPopup != null && _startMenuPopup.IsShowingOrOpen) _startMenuPopup.CloseAnimated();
         }
 
         // ==================== FULLSCREEN / GAME MODE ====================
@@ -2086,6 +2132,7 @@ namespace FrostBar
                 if (_previewPopup != null) { _previewPopup.Close(); _previewPopup = null; }
                 if (_trayPopup != null) { _trayPopup.Close(); _trayPopup = null; }
                 if (_allAppsPopup != null) { _allAppsPopup.Close(); _allAppsPopup = null; }
+                if (_startMenuPopup != null) { _startMenuPopup.Close(); _startMenuPopup = null; }
                 if (_radialWheel != null) { _radialWheel.Close(); _radialWheel = null; }
                 if (_orbWindow != null) { _orbWindow.Close(); _orbWindow = null; }
                 if (_tip != null) { _tip.Close(); _tip = null; }

@@ -56,6 +56,7 @@ namespace FrostBar
         private ModernToggle _tgLockPos;
         private ModernToggle _tgHideFullscreen;
         private ModernToggle _tgHideNative;
+        private ModernToggle _tgCustomStart;
         private ModernToggle _tgDesktopIcons;
         private ModernToggle _tgAutoStart;
         private ModernToggle _tgShowDesktopStack;
@@ -411,7 +412,7 @@ namespace FrostBar
             AddChoicePill(hoverGrid, _hoverPills, HoverEffectMode.DockWave, "灵动波浪", delegate { _cfg.HoverEffect = HoverEffectMode.DockWave; OnControlChanged(); });
             spAnim.Children.Add(hoverGrid);
 
-            _slStackIconSize = AddModernSliderRow(spAnim, "桌面集合抽屉图标大小", 40, 64, out _lblStackIconSize, delegate (int v)
+            _slStackIconSize = AddModernSliderRow(spAnim, "桌面集合抽屉图标大小（抽屉内 Ctrl+滚轮）", 32, 96, out _lblStackIconSize, delegate (int v)
             {
                 _cfg.StackIconSize = v;
                 _lblStackIconSize.Text = v.ToString() + " px";
@@ -425,6 +426,11 @@ namespace FrostBar
             {
                 _cfg.HideNativeTaskbar = !_cfg.HideNativeTaskbar;
                 Native.SetNativeTaskbarVisible(!_cfg.HideNativeTaskbar);
+                OnControlChanged();
+            });
+            _tgCustomStart = AddToggleRow(spSys, "磨砂玻璃开始菜单", "关闭则点击开始按钮打开原生 Windows 菜单", delegate
+            {
+                _cfg.UseCustomStartMenu = !_cfg.UseCustomStartMenu;
                 OnControlChanged();
             });
             _tgDesktopIcons = AddToggleRow(spSys, "隐藏桌面图标", "一键切换纯净桌面", delegate
@@ -788,6 +794,7 @@ namespace FrostBar
                 _tgLockPos.SetState(_cfg.LockPosition, animateToggles);
                 _tgHideFullscreen.SetState(_cfg.HideInFullscreen, animateToggles);
                 _tgHideNative.SetState(_cfg.HideNativeTaskbar, animateToggles);
+                _tgCustomStart.SetState(_cfg.UseCustomStartMenu, animateToggles);
                 _tgDesktopIcons.SetState(!Native.AreDesktopIconsVisible(), animateToggles);
                 _tgAutoStart.SetState(AutoStartHelper.IsEnabled(), animateToggles);
                 _tgShowDesktopStack.SetState(_cfg.ShowDesktopStack, animateToggles);
