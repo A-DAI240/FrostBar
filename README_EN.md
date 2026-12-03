@@ -50,6 +50,7 @@ Most modern Windows dock/beautification apps run on Electron or WebView2, consum
 - **Overflow Wheel Scrolling**: When 10+ apps are open, smoothly scroll through all icons via mouse wheel (with clean `▲`/`▼` cues), and active windows auto-scroll into view on focus switch.
 - **4-Way Smart Popups**: Desktop Drawer, System Tray, Control Center, Window Previews, and Settings automatically anchor inward from Top, Bottom, Left, or Right.
 - **Fullscreen/Game Auto-Hide**: When a game or video goes fullscreen, the bar, orb, and cat hide automatically and the Ctrl wheel pauses; everything returns when you exit fullscreen.
+- **Frosted Start Menu**: The Start button opens a Start menu in FrostBar's own glass style (pinned/running apps, searchable all-apps list, files/settings/power) instead of the mismatched native menu; switch back in Settings anytime. In the desktop drawer, **Ctrl+wheel** resizes file icons and labels, and the frame grows with them.
 
 ### 3. 4-Shape Resizable Floating Orb & Ctrl Radial Wheel
 - **One-Click Floating Orb (`◎`)**: Collapse the entire bar into a tiny translucent status pill showing Time, IME, Wi-Fi, Volume (wheel-scrollable), **1-Click Show Desktop**, and a live **`⊞ N` All-Apps Switcher** button. Double-click anytime to restore the full bar.

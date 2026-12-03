@@ -1993,7 +1993,7 @@ namespace FrostBar
         public int BlurStrength;      // 10..60
         public int CornerRadius;      // 0..28
         public int IconSize;          // 24..44
-        public int StackIconSize;     // 40..64 (Large crisp desktop drawer icons)
+        public int StackIconSize;     // 32..96 (desktop drawer icons, Ctrl+wheel resizable)
         public int BarWidthPercent;   // 0 = Auto compact, 30..98 = % of screen width
         public int BottomMargin;      // 0..36
         public BarAnchorMode AnchorMode;
@@ -2004,6 +2004,7 @@ namespace FrostBar
         public bool HideInFullscreen;
         public HoverEffectMode HoverEffect;
         public bool HideNativeTaskbar;
+        public bool UseCustomStartMenu;
         public bool ShowClock;
         public bool ShowImeIndicator;
         public bool ShowSystemControls;
@@ -2043,6 +2044,7 @@ namespace FrostBar
             HideInFullscreen = true;
             HoverEffect = HoverEffectMode.DockWave;
             HideNativeTaskbar = false;
+            UseCustomStartMenu = true;
             ShowClock = true;
             ShowImeIndicator = true;
             ShowSystemControls = true;
@@ -2155,7 +2157,7 @@ namespace FrostBar
                     else if (key == "BlurStrength") { int v; if (int.TryParse(val, out v)) cfg.BlurStrength = Clamp(v, 0, 60); }
                     else if (key == "CornerRadius") { int v; if (int.TryParse(val, out v)) cfg.CornerRadius = Clamp(v, 0, 28); }
                     else if (key == "IconSize") { int v; if (int.TryParse(val, out v)) cfg.IconSize = Clamp(v, 20, 56); }
-                    else if (key == "StackIconSize") { int v; if (int.TryParse(val, out v)) cfg.StackIconSize = Clamp(v, 40, 64); }
+                    else if (key == "StackIconSize") { int v; if (int.TryParse(val, out v)) cfg.StackIconSize = Clamp(v, 32, 96); }
                     else if (key == "BarWidthPercent") { int v; if (int.TryParse(val, out v)) cfg.BarWidthPercent = (v == 0) ? 0 : Clamp(v, 30, 98); }
                     else if (key == "BottomMargin") { int v; if (int.TryParse(val, out v)) cfg.BottomMargin = Clamp(v, 0, 36); }
                     else if (key == "AnchorMode") { BarAnchorMode am; if (Enum.TryParse<BarAnchorMode>(val, true, out am)) cfg.AnchorMode = am; }
@@ -2166,6 +2168,7 @@ namespace FrostBar
                     else if (key == "HideInFullscreen") { bool b; if (bool.TryParse(val, out b)) cfg.HideInFullscreen = b; }
                     else if (key == "HoverEffect") { HoverEffectMode h; if (Enum.TryParse<HoverEffectMode>(val, true, out h)) cfg.HoverEffect = h; }
                     else if (key == "HideNativeTaskbar") { bool b; if (bool.TryParse(val, out b)) cfg.HideNativeTaskbar = b; }
+                    else if (key == "UseCustomStartMenu") { bool b; if (bool.TryParse(val, out b)) cfg.UseCustomStartMenu = b; }
                     else if (key == "ShowClock") { bool b; if (bool.TryParse(val, out b)) cfg.ShowClock = b; }
                     else if (key == "ShowImeIndicator") { bool b; if (bool.TryParse(val, out b)) cfg.ShowImeIndicator = b; }
                     else if (key == "ShowSystemControls") { bool b; if (bool.TryParse(val, out b)) cfg.ShowSystemControls = b; }
@@ -2255,6 +2258,7 @@ namespace FrostBar
                 lines.Add("HideInFullscreen=" + HideInFullscreen.ToString());
                 lines.Add("HoverEffect=" + HoverEffect.ToString());
                 lines.Add("HideNativeTaskbar=" + HideNativeTaskbar.ToString());
+                lines.Add("UseCustomStartMenu=" + UseCustomStartMenu.ToString());
                 lines.Add("ShowClock=" + ShowClock.ToString());
                 lines.Add("ShowImeIndicator=" + ShowImeIndicator.ToString());
                 lines.Add("ShowSystemControls=" + ShowSystemControls.ToString());

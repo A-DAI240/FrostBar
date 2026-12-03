@@ -46,6 +46,11 @@ namespace FrostBar
         private double _iconOffsetFactor = 0.0; // -0.5..+0.5 horizontal lean toward icon mouth
         private double _anchorBarTopDip = 0;
         private double _anchorBarBottomDip = 0;
+        private double _anchorCenterX = 0;
+        private bool _anchorIsSide = false;
+        private double _baseDrawerWidth = 760;
+        private double _wheelAccum = 0;
+        private System.Windows.Threading.DispatcherTimer _saveSizeTimer;
         private Stopwatch _animClock = new Stopwatch();
 
         private string _activeFolderKey = "Desktop";
@@ -101,6 +106,24 @@ namespace FrostBar
                     NavigateBack();
                     e.Handled = true;
                 }
+            };
+
+            // Ctrl+wheel resizes file icons (and the drawer frame with them),
+            // like Explorer; plain wheel keeps scrolling the file list.
+            PreviewMouseWheel += delegate (object s, MouseWheelEventArgs e)
+            {
+                if ((Keyboard.Modifiers & ModifierKeys.Control) == 0) return;
+                e.Handled = true;
+                _wheelAccum += e.Delta;
+                int steps = (int)(_wheelAccum / 120.0);
+                if (steps == 0) return;
+                _wheelAccum -= steps * 120.0;
+                int next = Math.Max(32, Math.Min(96, _cfg.StackIconSize + steps * 4));
+                if (next == _cfg.StackIconSize) return;
+                _cfg.StackIconSize = next;
+                ApplyDrawerSize(true);
+                RenderFilteredTiles();
+                ScheduleSaveIconSize();
             };
 
             MouseUp += delegate (object s, MouseButtonEventArgs e)
@@ -304,6 +327,7 @@ namespace FrostBar
 
             _countLabel = new TextBlock
             {
+                ToolTip = "Ctrl + 鼠标滚轮：调整文件图标大小",
                 FontSize = 11,
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(0, 0, 10, 0)
@@ -583,7 +607,7 @@ namespace FrostBar
             bool showRecycle = showVirtualDesktopSys && (q.Length == 0 || "回收站recycle".IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0);
             int totalDisplay = matched.Count + (showThisPc ? 1 : 0) + (showRecycle ? 1 : 0);
 
-            _countLabel.Text = string.Format("{0} 项", totalDisplay);
+            _countLabel.Text = string.Format("{0} 项 · {1}px", totalDisplay, _cfg.StackIconSize);
 
             if (totalDisplay == 0)
             {
@@ -599,9 +623,10 @@ namespace FrostBar
 
             int iconSz = _cfg.StackIconSize;
             double availW = Math.Max(360, Width - FrostedGlassHost.ShadowPad * 2.0 - 44.0);
-            int targetCols = Math.Max(4, (int)Math.Floor(availW / (iconSz + 56.0)));
+            int targetCols = Math.Max(3, (int)Math.Floor(availW / (iconSz + 58.0)));
             double tileW = Math.Floor(availW / targetCols) - 4.0;
-            double tileH = iconSz + 52.0;
+            double labelFont = LabelFontSize(iconSz);
+            double tileH = iconSz + 30.0 + labelFont * 2.3;
 
             Brush hoverBg = new SolidColorBrush(light ? Color.FromArgb(36, 0, 0, 0) : Color.FromArgb(32, 255, 255, 255));
             hoverBg.Freeze();
@@ -669,7 +694,7 @@ namespace FrostBar
             sp.Children.Add(new TextBlock
             {
                 Text = title,
-                FontSize = 11.2,
+                FontSize = LabelFontSize(iconSz) - 0.4,
                 Foreground = txtBrush,
                 TextAlignment = TextAlignment.Center,
                 TextTrimming = TextTrimming.CharacterEllipsis,
@@ -765,11 +790,11 @@ namespace FrostBar
             TextBlock lbl = new TextBlock
             {
                 Text = display,
-                FontSize = 11.8,
+                FontSize = LabelFontSize(iconSz),
                 TextAlignment = TextAlignment.Center,
                 TextWrapping = TextWrapping.Wrap,
                 TextTrimming = TextTrimming.CharacterEllipsis,
-                MaxHeight = 34,
+                MaxHeight = LabelFontSize(iconSz) * 2.9,
                 Margin = new Thickness(2, 6, 2, 0),
                 Foreground = txtBrush
             };
@@ -873,6 +898,53 @@ namespace FrostBar
                 _undoBtn.Visibility = DesktopOrganizer.CanUndo() ? Visibility.Visible : Visibility.Collapsed;
         }
 
+        private static double LabelFontSize(int iconSz)
+        {
+            return Math.Max(10.5, Math.Min(16.0, 10.8 + (iconSz - 40) * 0.09));
+        }
+
+        private double ComputeDrawerWidth()
+        {
+            double scrW = SystemParameters.PrimaryScreenWidth;
+            double scale = Math.Pow(Math.Max(32, Math.Min(96, _cfg.StackIconSize)) / 54.0, 0.55);
+            return Math.Round(Math.Max(520.0, Math.Min(scrW - 24.0, _baseDrawerWidth * scale)));
+        }
+
+        private void ApplyDrawerSize(bool reanchor)
+        {
+            Width = ComputeDrawerWidth();
+            double scrH = SystemParameters.PrimaryScreenHeight;
+            _scroll.MaxHeight = Math.Max(300.0, Math.Min(Math.Min(680.0, scrH * 0.72),
+                420.0 + (_cfg.StackIconSize - 54) * 3.2));
+            if (!reanchor || !IsVisible) return;
+            UpdateLayout();
+            if (!_anchorIsSide)
+            {
+                double scrW = SystemParameters.PrimaryScreenWidth;
+                double left = _anchorCenterX - ActualWidth / 2.0;
+                if (left < 4) left = 4;
+                if (left + ActualWidth > scrW - 4) left = Math.Max(4, scrW - ActualWidth - 4);
+                Left = Math.Round(left);
+            }
+            ReanchorVerticalPosition();
+            _glass.UpdateClipGeometry();
+            _glass.UpdateBackdropPosition(Left, Top);
+        }
+
+        private void ScheduleSaveIconSize()
+        {
+            if (_saveSizeTimer == null)
+            {
+                _saveSizeTimer = new System.Windows.Threading.DispatcherTimer
+                {
+                    Interval = TimeSpan.FromMilliseconds(450)
+                };
+                _saveSizeTimer.Tick += delegate { _saveSizeTimer.Stop(); _cfg.Save(); };
+            }
+            _saveSizeTimer.Stop();
+            _saveSizeTimer.Start();
+        }
+
         public void OpenFromIcon(PopupAnchor anchor)
         {
             StopFluidAnimation();
@@ -883,10 +955,13 @@ namespace FrostBar
             double scrW = SystemParameters.PrimaryScreenWidth;
             double scrH = SystemParameters.PrimaryScreenHeight;
             bool isSide = (anchor.Edge == DockEdge.Left || anchor.Edge == DockEdge.Right);
-            double desiredW = isSide
+            _anchorIsSide = isSide;
+            _anchorCenterX = isSide ? anchor.AnchorCenterX
+                : anchor.BarOuterLeft + anchor.BarOuterWidth / 2.0;
+            _baseDrawerWidth = isSide
                 ? Math.Min(760.0, scrW - 140.0)
                 : Math.Min(Math.Min(1160.0, scrW - 24.0), Math.Max(580.0, anchor.BarOuterWidth));
-            Width = Math.Round(desiredW);
+            ApplyDrawerSize(false);
 
             // Keep desktop drawer readable even if user sets the bar to 0-10% ultra-clear glass
             AppConfig drawerCfg = new AppConfig
