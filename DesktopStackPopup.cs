@@ -108,11 +108,13 @@ namespace FrostBar
                 }
             };
 
-            // Ctrl+wheel resizes file icons (and the drawer frame with them),
-            // like Explorer; plain wheel keeps scrolling the file list.
+            // Ctrl+wheel (or Alt+wheel) resizes file icons and the drawer
+            // frame with them, like Explorer; plain wheel scrolls the list.
+            // The Ctrl radial wheel is suppressed while this drawer is open
+            // (see FrostBarWindow.UpdateCtrlSuppression), so they never fight.
             PreviewMouseWheel += delegate (object s, MouseWheelEventArgs e)
             {
-                if ((Keyboard.Modifiers & ModifierKeys.Control) == 0) return;
+                if ((Keyboard.Modifiers & (ModifierKeys.Control | ModifierKeys.Alt)) == 0) return;
                 e.Handled = true;
                 _wheelAccum += e.Delta;
                 int steps = (int)(_wheelAccum / 120.0);
@@ -121,8 +123,10 @@ namespace FrostBar
                 int next = Math.Max(32, Math.Min(96, _cfg.StackIconSize + steps * 4));
                 if (next == _cfg.StackIconSize) return;
                 _cfg.StackIconSize = next;
-                ApplyDrawerSize(true);
+                // Render first, then resize/re-anchor with the new height,
+                // otherwise shrinking leaves a gap above the bar.
                 RenderFilteredTiles();
+                ApplyDrawerSize(true);
                 ScheduleSaveIconSize();
             };
 
@@ -327,7 +331,7 @@ namespace FrostBar
 
             _countLabel = new TextBlock
             {
-                ToolTip = "Ctrl + 鼠标滚轮：调整文件图标大小",
+                ToolTip = "Ctrl/Alt + 鼠标滚轮：调整文件图标大小",
                 FontSize = 11,
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(0, 0, 10, 0)
@@ -912,10 +916,15 @@ namespace FrostBar
 
         private void ApplyDrawerSize(bool reanchor)
         {
-            Width = ComputeDrawerWidth();
+            // Zoom anchor: horizontal center and the bottom edge (just
+            // above the bar) stay fixed, so the frame only grows upward
+            // and symmetrically -- never drifting right/down over the bar.
+            // Width is capped at the bar width.
+            Width = Math.Min(ComputeDrawerWidth(), Math.Max(520.0, _baseDrawerWidth));
             double scrH = SystemParameters.PrimaryScreenHeight;
             _scroll.MaxHeight = Math.Max(300.0, Math.Min(Math.Min(680.0, scrH * 0.72),
                 420.0 + (_cfg.StackIconSize - 54) * 3.2));
+            _scroll.Height = double.NaN;
             if (!reanchor || !IsVisible) return;
             UpdateLayout();
             if (!_anchorIsSide)
@@ -1043,7 +1052,7 @@ namespace FrostBar
             // Hardware-accelerated native-DPI GPU texture cache strictly during the 250ms motion
             PresentationSource ps = PresentationSource.FromVisual(this);
             double dpiScale = (ps != null && ps.CompositionTarget != null) ? ps.CompositionTarget.TransformToDevice.M11 : 1.0;
-            _glass.CacheMode = new BitmapCache { RenderAtScale = Math.Max(1.0, dpiScale), EnableClearType = true };
+            _glass.CacheMode = new BitmapCache { RenderAtScale = 1.0, EnableClearType = true };
 
             _animOpening = opening;
             _animDurationSec = durationSec;

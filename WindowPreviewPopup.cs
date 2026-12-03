@@ -256,7 +256,9 @@ namespace FrostBar
                 _scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.84, 1.0, dur) { EasingFunction = ease });
                 _translate.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(dx * 0.55, 0.0, dur) { EasingFunction = ease });
                 _translate.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(dy * 0.55, 0.0, dur) { EasingFunction = ease });
-                _glass.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(130)) { EasingFunction = ease });
+                DoubleAnimation fadeIn = new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(170)) { EasingFunction = ease };
+            fadeIn.Completed += delegate { if (!_isClosingAnim) _glass.CacheMode = null; };
+            _glass.BeginAnimation(UIElement.OpacityProperty, fadeIn);
             }
         }
 
@@ -501,6 +503,7 @@ namespace FrostBar
                 if (_isClosingAnim)
                 {
                     _isClosingAnim = false;
+                    _glass.CacheMode = null;
                     Hide();
                     // Free captured thumbnail bitmaps immediately -> 0 MB idle RAM!
                     _cardsPanel.Children.Clear();

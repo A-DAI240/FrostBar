@@ -8,6 +8,7 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using System.Windows.Threading;
 
 namespace FrostBar
 {
@@ -26,6 +27,9 @@ namespace FrostBar
             public string Name;
             public string Path;          // shortcut or exe path
             public DockItemView Dock;    // non-null for pinned / running apps
+            public string Folder;        // Start Menu subfolder name, if any
+            public string FolderPath;
+            public DateTime AddedTime;   // shortcut write time (recently added)
             public bool IsRunning { get { return Dock != null && Dock.IsRunning; } }
         }
 
@@ -44,12 +48,21 @@ namespace FrostBar
         private WrapPanel _pinnedGrid;
         private StackPanel _allList;
         private ScrollViewer _allScroll;
+        private ScrollViewer _tileScroll;
         private bool _isClosingAnim = false;
         private bool _suppressDeactivate = false;
 
         private List<StartEntry> _pinned = new List<StartEntry>();
         private List<StartEntry> _all = new List<StartEntry>();
         private StartEntry _firstMatch;
+        private readonly HashSet<string> _expandedFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private static List<StartEntry> _shortcutCache;
+        private static DateTime _shortcutCacheTime = DateTime.MinValue;
+        private int _renderToken = 0;
+        private List<Func<UIElement>> _pendingBuilders;
+        private int _pendingIndex;
+        private DispatcherTimer _searchTimer;
+        private bool _suppressSearchRender = false;
 
         private Brush _fg = Brushes.White;
         private Brush _muted = Brushes.LightGray;
@@ -111,10 +124,10 @@ namespace FrostBar
             _glass.RenderTransform = tg;
             Content = _glass;
 
-            StackPanel root = new StackPanel { Width = 548 };
+            StackPanel root = new StackPanel { Width = 780 };
             _glass.Child = root;
 
-            // Search row
+            // Search row (top, like typing in the native menu)
             _searchWrap = new Border
             {
                 Height = 34,
@@ -139,92 +152,167 @@ namespace FrostBar
                 FontSize = 13,
                 VerticalContentAlignment = VerticalAlignment.Center
             };
+            _searchTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(90) };
+            _searchTimer.Tick += delegate { _searchTimer.Stop(); Render(); };
             _searchBox.TextChanged += delegate
             {
                 _searchHint.Visibility = string.IsNullOrEmpty(_searchBox.Text)
                     ? Visibility.Visible : Visibility.Collapsed;
-                Render();
+                if (_suppressSearchRender) return;
+                _searchTimer.Stop();
+                _searchTimer.Start();
             };
             sg.Children.Add(_searchHint);
             sg.Children.Add(_searchBox);
             _searchWrap.Child = sg;
             root.Children.Add(_searchWrap);
 
-            _pinnedLabel = MakeSectionLabel("固定与运行中");
-            root.Children.Add(_pinnedLabel);
-            _pinnedGrid = new WrapPanel { Orientation = Orientation.Horizontal, Width = 548 };
-            root.Children.Add(_pinnedGrid);
+            // Native Windows 10 layout: icon rail | A-Z app list | tiles
+            Grid body = new Grid();
+            body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(54) });
+            body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(318) });
+            body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-            _allLabel = MakeSectionLabel("全部应用");
-            _allLabel.Margin = new Thickness(2, 12, 0, 6);
-            root.Children.Add(_allLabel);
-
-            _allList = new StackPanel { Width = 532 };
-            _allScroll = new ScrollViewer
-            {
-                MaxHeight = 288,
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-                Content = _allList
-            };
-            ModernUi.ApplySlimScrollBar(_allScroll);
-            root.Children.Add(_allScroll);
-
-            // Footer: user + quick actions + power
-            Grid foot = new Grid { Margin = new Thickness(2, 14, 0, 0) };
-            StackPanel left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            // Left icon rail: user on top, folders/settings/power at bottom
+            Grid rail = new Grid { Margin = new Thickness(0, 2, 10, 0) };
             Border avatar = new Border
             {
-                Width = 30,
-                Height = 30,
-                CornerRadius = new CornerRadius(15),
+                Width = 34,
+                Height = 34,
+                CornerRadius = new CornerRadius(17),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Top,
                 Background = new LinearGradientBrush(Color.FromArgb(235, 74, 168, 255), Color.FromArgb(235, 38, 108, 232), 45),
+                ToolTip = Environment.UserName,
                 Child = new TextBlock
                 {
                     Text = string.IsNullOrEmpty(Environment.UserName) ? "?" : Environment.UserName.Substring(0, 1).ToUpper(),
-                    FontSize = 13,
+                    FontSize = 14,
                     FontWeight = FontWeights.SemiBold,
                     Foreground = Brushes.White,
                     HorizontalAlignment = HorizontalAlignment.Center,
                     VerticalAlignment = VerticalAlignment.Center
                 }
             };
-            left.Children.Add(avatar);
-            left.Children.Add(new TextBlock
-            {
-                Text = Environment.UserName,
-                FontSize = 12.5,
-                FontWeight = FontWeights.Medium,
-                Foreground = Brushes.White,
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(9, 0, 0, 0)
-            });
-            foot.Children.Add(left);
-
-            StackPanel right = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                HorizontalAlignment = HorizontalAlignment.Right,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            right.Children.Add(MakeFooterButton("📁 文件", delegate
+            rail.Children.Add(avatar);
+            StackPanel railBtns = new StackPanel { VerticalAlignment = VerticalAlignment.Bottom };
+            railBtns.Children.Add(MakeRailButton("📁", "文件资源管理器", delegate
             {
                 Hide();
                 Native.OpenUri(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
             }));
-            right.Children.Add(MakeFooterButton("⚙ 设置", delegate
+            railBtns.Children.Add(MakeRailButton("📄", "文档", delegate
+            {
+                Hide();
+                Native.OpenUri(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments));
+            }));
+            railBtns.Children.Add(MakeRailButton("🖼", "图片", delegate
+            {
+                Hide();
+                Native.OpenUri(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures));
+            }));
+            railBtns.Children.Add(MakeRailButton("⚙", "设置", delegate
             {
                 Hide();
                 Native.OpenUri("ms-settings:");
             }));
-            right.Children.Add(MakeFooterButton("原生菜单", delegate
+            railBtns.Children.Add(MakeRailButton("⏻", "电源", ShowPowerMenu));
+            rail.Children.Add(railBtns);
+            Grid.SetColumn(rail, 0);
+            body.Children.Add(rail);
+
+            // Middle: alphabetical all-apps list with letter group headers
+            StackPanel listCol = new StackPanel { Margin = new Thickness(0, 0, 14, 0) };
+            _allLabel = MakeSectionLabel("全部应用");
+            listCol.Children.Add(_allLabel);
+            _allList = new StackPanel { Width = 292 };
+            _allScroll = new ScrollViewer
+            {
+                Height = 512,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                Content = _allList
+            };
+            ModernUi.ApplySlimScrollBar(_allScroll);
+            _allScroll.ScrollChanged += delegate
+            {
+                if (_pendingBuilders == null || _pendingIndex >= _pendingBuilders.Count) return;
+                if (_allScroll.VerticalOffset < _allScroll.ScrollableHeight - 240) return;
+                int end = Math.Min(_pendingBuilders.Count, _pendingIndex + 56);
+                for (int i = _pendingIndex; i < end; i++)
+                    _allList.Children.Add(_pendingBuilders[i]());
+                _pendingIndex = end;
+            };
+            listCol.Children.Add(_allScroll);
+            Grid.SetColumn(listCol, 1);
+            body.Children.Add(listCol);
+
+            // Right: pinned / running tiles, like the native tile area
+            StackPanel tileCol = new StackPanel();
+            _pinnedLabel = MakeSectionLabel("固定与运行中");
+            tileCol.Children.Add(_pinnedLabel);
+            _pinnedGrid = new WrapPanel { Orientation = Orientation.Horizontal, Width = 384 };
+            _tileScroll = new ScrollViewer
+            {
+                Height = 512,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                Content = _pinnedGrid
+            };
+            ModernUi.ApplySlimScrollBar(_tileScroll);
+            tileCol.Children.Add(_tileScroll);
+            Grid.SetColumn(tileCol, 2);
+            body.Children.Add(tileCol);
+
+            root.Children.Add(body);
+
+            // Footer: native menu fallback stays one click away
+            TextBlock nativeLink = new TextBlock
+            {
+                Text = "打开原生开始菜单",
+                FontSize = 11,
+                Foreground = new SolidColorBrush(Color.FromArgb(200, 140, 205, 255)),
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Cursor = Cursors.Hand,
+                Margin = new Thickness(0, 10, 2, 0)
+            };
+            nativeLink.MouseLeftButtonUp += delegate
             {
                 Hide();
                 if (_onOpenNativeStart != null) _onOpenNativeStart();
-            }));
-            right.Children.Add(MakeFooterButton("⏻ 电源", ShowPowerMenu));
-            foot.Children.Add(right);
-            root.Children.Add(foot);
+            };
+            root.Children.Add(nativeLink);
+        }
+
+        private Border MakeRailButton(string glyph, string tip, Action onClick)
+        {
+            Border btn = new Border
+            {
+                Width = 42,
+                Height = 42,
+                CornerRadius = new CornerRadius(10),
+                Margin = new Thickness(0, 3, 0, 3),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Cursor = Cursors.Hand,
+                Background = Brushes.Transparent,
+                ToolTip = tip,
+                Child = new TextBlock
+                {
+                    Text = glyph,
+                    FontSize = 17,
+                    Foreground = Brushes.White,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                }
+            };
+            btn.MouseEnter += delegate { btn.Background = new SolidColorBrush(Color.FromArgb(52, 255, 255, 255)); };
+            btn.MouseLeave += delegate { btn.Background = Brushes.Transparent; };
+            btn.MouseLeftButtonUp += delegate (object s, MouseButtonEventArgs e)
+            {
+                e.Handled = true;
+                onClick();
+            };
+            return btn;
         }
 
         private TextBlock MakeSectionLabel(string text)
@@ -236,29 +324,6 @@ namespace FrostBar
                 FontWeight = FontWeights.SemiBold,
                 Margin = new Thickness(2, 0, 0, 6)
             };
-        }
-
-        private Border MakeFooterButton(string text, Action onClick)
-        {
-            Border btn = new Border
-            {
-                CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(10, 5, 10, 5),
-                Margin = new Thickness(6, 0, 0, 0),
-                Cursor = Cursors.Hand,
-                Background = new SolidColorBrush(Color.FromArgb(34, 255, 255, 255)),
-                BorderBrush = new SolidColorBrush(Color.FromArgb(42, 255, 255, 255)),
-                BorderThickness = new Thickness(1),
-                Child = new TextBlock { Text = text, FontSize = 11.5, Foreground = Brushes.White }
-            };
-            btn.MouseEnter += delegate { btn.Background = new SolidColorBrush(Color.FromArgb(62, 255, 255, 255)); };
-            btn.MouseLeave += delegate { btn.Background = new SolidColorBrush(Color.FromArgb(34, 255, 255, 255)); };
-            btn.MouseLeftButtonUp += delegate (object s, MouseButtonEventArgs e)
-            {
-                e.Handled = true;
-                onClick();
-            };
-            return btn;
         }
 
         private void ShowPowerMenu()
@@ -325,6 +390,20 @@ namespace FrostBar
             }
 
             List<StartEntry> shortcuts = new List<StartEntry>();
+            if (_shortcutCache != null && (DateTime.Now - _shortcutCacheTime).TotalMinutes < 5)
+            {
+                for (int i = 0; i < _shortcutCache.Count; i++)
+                {
+                    StartEntry cached = _shortcutCache[i];
+                    if (seenNames.Contains(cached.Name) || seenPaths.Contains(cached.Path)) continue;
+                    seenNames.Add(cached.Name);
+                    seenPaths.Add(cached.Path);
+                    shortcuts.Add(cached);
+                }
+                FinishLoadApps(shortcuts);
+                return;
+            }
+            List<StartEntry> scanned = new List<StartEntry>();
             string[] roots = new string[]
             {
                 Environment.GetFolderPath(Environment.SpecialFolder.CommonStartMenu),
@@ -344,18 +423,50 @@ namespace FrostBar
                     if (string.IsNullOrEmpty(name)) continue;
                     string lower = name.ToLowerInvariant();
                     if (lower.Contains("uninstall") || name.Contains("卸载")) continue;
-                    if (seenNames.Contains(name) || seenPaths.Contains(links[i])) continue;
-                    seenNames.Add(name);
+                    if (seenPaths.Contains(links[i])) continue;
                     seenPaths.Add(links[i]);
-                    shortcuts.Add(new StartEntry { Name = name, Path = links[i] });
+                    string parent = Path.GetDirectoryName(links[i]);
+                    bool inSubfolder = !string.Equals(parent, programs, StringComparison.OrdinalIgnoreCase);
+                    DateTime added = DateTime.MinValue;
+                    try { added = File.GetLastWriteTime(links[i]); } catch { }
+                    scanned.Add(new StartEntry
+                    {
+                        Name = name,
+                        Path = links[i],
+                        Folder = inSubfolder ? Path.GetFileName(parent) : null,
+                        FolderPath = inSubfolder ? parent : null,
+                        AddedTime = added
+                    });
                 }
             }
-            shortcuts.Sort(delegate (StartEntry a, StartEntry b)
+            _shortcutCache = scanned;
+            _shortcutCacheTime = DateTime.Now;
+            for (int i = 0; i < scanned.Count; i++)
             {
-                return string.Compare(a.Name, b.Name, StringComparison.CurrentCultureIgnoreCase);
-            });
+                if (seenNames.Contains(scanned[i].Name)) continue;
+                seenNames.Add(scanned[i].Name);
+                shortcuts.Add(scanned[i]);
+            }
+            FinishLoadApps(shortcuts);
+        }
+
+        private void FinishLoadApps(List<StartEntry> shortcuts)
+        {
             _all.AddRange(_pinned);
             _all.AddRange(shortcuts);
+            _all.Sort(delegate (StartEntry a, StartEntry b)
+            {
+                int byLetter = GroupLetter(a.Name).CompareTo(GroupLetter(b.Name));
+                if (byLetter != 0) return byLetter;
+                return string.Compare(a.Name, b.Name, StringComparison.CurrentCultureIgnoreCase);
+            });
+        }
+
+        // Warm the shortcut cache shortly after startup so the first
+        // Start-menu open does not pay the enumeration cost.
+        public void Preload(List<DockItemView> items)
+        {
+            try { LoadApps(items); } catch { }
         }
 
         public void OpenNear(List<DockItemView> items, PopupAnchor anchor)
@@ -389,7 +500,9 @@ namespace FrostBar
             };
             _glass.ApplyAppearance(panelCfg, panelCfg.CornerRadius, 1.0);
 
+            _suppressSearchRender = true;
             _searchBox.Text = "";
+            _suppressSearchRender = false;
             Render();
 
             _scale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
@@ -415,14 +528,22 @@ namespace FrostBar
             _glass.UpdateBackdropPosition(Left, Top);
             _glass.RenderTransformOrigin = origin;
 
-            TimeSpan dur = TimeSpan.FromMilliseconds(210);
-            BackEase spring = new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.12 };
+            // GPU texture cache during the bloom, like the desktop drawer,
+            // so the whole panel scales as one texture instead of
+            // re-laying-out hundreds of rows every frame.
+            PresentationSource ps = PresentationSource.FromVisual(this);
+            double dpiScale = (ps != null && ps.CompositionTarget != null) ? ps.CompositionTarget.TransformToDevice.M11 : 1.0;
+            _glass.CacheMode = new BitmapCache { RenderAtScale = 1.0, EnableClearType = true };
+
+            TimeSpan dur = TimeSpan.FromMilliseconds(260);
             CubicEase ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-            _scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.35, 1.0, dur) { EasingFunction = spring });
-            _scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.25, 1.0, dur) { EasingFunction = spring });
+            _scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.55, 1.0, dur) { EasingFunction = ease });
+            _scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.42, 1.0, dur) { EasingFunction = ease });
             _translate.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(dx, 0.0, dur) { EasingFunction = ease });
             _translate.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(dy, 0.0, dur) { EasingFunction = ease });
-            _glass.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(140)) { EasingFunction = ease });
+            DoubleAnimation fade = new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(170)) { EasingFunction = ease };
+            fade.Completed += delegate { if (!_isClosingAnim) _glass.CacheMode = null; };
+            _glass.BeginAnimation(UIElement.OpacityProperty, fade);
 
             Activate();
             _searchBox.Focus();
@@ -436,53 +557,275 @@ namespace FrostBar
             string q = (_searchBox.Text ?? "").Trim();
             bool searching = q.Length > 0;
 
-            _pinnedLabel.Visibility = searching ? Visibility.Collapsed : Visibility.Visible;
-            _pinnedGrid.Visibility = searching ? Visibility.Collapsed : Visibility.Visible;
             _allLabel.Text = searching ? "搜索结果" : "全部应用";
+            _pinnedLabel.Text = searching ? "匹配的固定/运行中" : "固定与运行中";
 
-            if (!searching)
+            int tileShown = 0;
+            for (int i = 0; i < _pinned.Count && tileShown < 24; i++)
             {
-                int limit = Math.Min(_pinned.Count, 18);
-                for (int i = 0; i < limit; i++)
-                    _pinnedGrid.Children.Add(BuildTile(_pinned[i]));
-                if (_pinned.Count == 0)
+                if (searching && _pinned[i].Name.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                _pinnedGrid.Children.Add(BuildTile(_pinned[i]));
+                tileShown++;
+            }
+            if (tileShown == 0)
+            {
+                _pinnedGrid.Children.Add(new TextBlock
                 {
-                    _pinnedGrid.Children.Add(new TextBlock
-                    {
-                        Text = "暂无固定或运行中的应用",
-                        FontSize = 11.5,
-                        Foreground = _muted,
-                        Margin = new Thickness(4, 8, 4, 8)
-                    });
-                }
+                    Text = searching ? "无匹配项" : "暂无固定或运行中的应用",
+                    FontSize = 11.5,
+                    Foreground = _muted,
+                    Margin = new Thickness(4, 8, 4, 8)
+                });
             }
 
             int shown = 0;
-            for (int i = 0; i < _all.Count && shown < 140; i++)
+            // Build list rows in chunks: the first screenful appears
+            // immediately, the rest stream in on idle frames instead of
+            // blocking the open animation.
+            List<Func<UIElement>> builders = new List<Func<UIElement>>();
+            if (!searching)
+            {
+                // Recently added, like the top of the native menu
+                List<StartEntry> recent = new List<StartEntry>();
+                for (int i = 0; i < _all.Count; i++)
+                    if (_all[i].Dock == null && _all[i].AddedTime > DateTime.Now.AddDays(-45))
+                        recent.Add(_all[i]);
+                recent.Sort(delegate (StartEntry a, StartEntry b) { return b.AddedTime.CompareTo(a.AddedTime); });
+                if (recent.Count > 0)
+                {
+                    builders.Add(delegate { return MakeGroupHeader("最近添加", true); });
+                    int rLimit = Math.Min(3, recent.Count);
+                    for (int i = 0; i < rLimit; i++)
+                    {
+                        StartEntry recentEntry = recent[i];
+                        builders.Add(delegate { return BuildRow(recentEntry); });
+                    }
+                }
+            }
+
+            // Display items: loose entries plus one expandable row per
+            // Start Menu subfolder, interleaved alphabetically.
+            List<object> display = new List<object>();
+            Dictionary<string, List<StartEntry>> folders = new Dictionary<string, List<StartEntry>>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < _all.Count; i++)
             {
                 StartEntry entry = _all[i];
                 if (searching && entry.Name.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0) continue;
                 if (_firstMatch == null) _firstMatch = entry;
-                _allList.Children.Add(BuildRow(entry));
-                shown++;
+                if (!searching && !string.IsNullOrEmpty(entry.Folder))
+                {
+                    List<StartEntry> group;
+                    if (!folders.TryGetValue(entry.Folder, out group))
+                    {
+                        group = new List<StartEntry>();
+                        folders[entry.Folder] = group;
+                        display.Add(entry.Folder);
+                    }
+                    group.Add(entry);
+                }
+                else
+                {
+                    display.Add(entry);
+                }
+            }
+            display.Sort(delegate (object a, object b)
+            {
+                string na = a is string ? (string)a : ((StartEntry)a).Name;
+                string nb = b is string ? (string)b : ((StartEntry)b).Name;
+                int byLetter = GroupLetter(na).CompareTo(GroupLetter(nb));
+                if (byLetter != 0) return byLetter;
+                return string.Compare(na, nb, StringComparison.CurrentCultureIgnoreCase);
+            });
+
+            char lastLetter = '\0';
+            for (int i = 0; i < display.Count && shown < 260; i++)
+            {
+                string displayName = display[i] is string ? (string)display[i] : ((StartEntry)display[i]).Name;
+                char letter = GroupLetter(displayName);
+                if (letter != lastLetter)
+                {
+                    lastLetter = letter;
+                    string letterText = letter.ToString();
+                    bool firstHeader = (shown == 0 && searching);
+                    builders.Add(delegate { return MakeGroupHeader(letterText, firstHeader); });
+                }
+                if (display[i] is string)
+                {
+                    string folder = (string)display[i];
+                    List<StartEntry> group = folders[folder];
+                    builders.Add(delegate { return BuildFolderRow(folder, group); });
+                    shown++;
+                    if (_expandedFolders.Contains(folder))
+                    {
+                        for (int j = 0; j < group.Count; j++)
+                        {
+                            StartEntry child = group[j];
+                            builders.Add(delegate { return BuildRow(child, true); });
+                            shown++;
+                        }
+                    }
+                }
+                else
+                {
+                    StartEntry rowEntry = (StartEntry)display[i];
+                    builders.Add(delegate { return BuildRow(rowEntry); });
+                    shown++;
+                }
             }
             if (shown == 0)
             {
-                _allList.Children.Add(new TextBlock
+                builders.Add(delegate
                 {
-                    Text = "没有找到匹配的应用",
-                    FontSize = 12,
-                    Foreground = _muted,
-                    Margin = new Thickness(6, 16, 6, 16)
+                    return new TextBlock
+                    {
+                        Text = "没有找到匹配的应用",
+                        FontSize = 12,
+                        Foreground = _muted,
+                        Margin = new Thickness(6, 16, 6, 16)
+                    };
                 });
             }
+
+            int token = ++_renderToken;
+            _pendingBuilders = builders;
+            _pendingIndex = 0;
+            int firstChunk = Math.Min(56, builders.Count);
+            for (int i = 0; i < firstChunk; i++)
+                _allList.Children.Add(builders[i]());
+            _pendingIndex = firstChunk;
+            if (builders.Count > firstChunk)
+                QueueRenderChunk(builders, firstChunk, token);
+        }
+
+        private void QueueRenderChunk(List<Func<UIElement>> builders, int start, int token)
+        {
+            Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(delegate
+            {
+                if (token != _renderToken || !IsVisible) return;
+                int end = Math.Min(builders.Count, start + 56);
+                for (int i = start; i < end; i++)
+                    _allList.Children.Add(builders[i]());
+                _pendingIndex = end;
+                // Auto-render only the first ~3 screens; the rest load
+                // on scroll so frequent open/close stays light.
+                if (end < builders.Count && end < 168)
+                    QueueRenderChunk(builders, end, token);
+            }));
+        }
+
+        private TextBlock MakeGroupHeader(string text, bool first)
+        {
+            return new TextBlock
+            {
+                Text = text,
+                FontSize = 13,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = new SolidColorBrush(Color.FromArgb(235, 110, 200, 255)),
+                Margin = new Thickness(8, first ? 2 : 12, 0, 3)
+            };
+        }
+
+        private UIElement BuildFolderRow(string folder, List<StartEntry> group)
+        {
+            bool expanded = _expandedFolders.Contains(folder);
+            Border row = new Border
+            {
+                Height = 40,
+                CornerRadius = new CornerRadius(9),
+                Padding = new Thickness(9, 4, 9, 4),
+                Margin = new Thickness(0, 1, 6, 1),
+                Background = Brushes.Transparent,
+                Cursor = Cursors.Hand,
+                ToolTip = folder
+            };
+            StackPanel sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            string folderPath = group.Count > 0 ? group[0].FolderPath : null;
+            Image img = new Image
+            {
+                Width = 26,
+                Height = 26,
+                Source = HighResIconCache.GetIcon("fs:" + folderPath, folderPath, IntPtr.Zero, false),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+            sp.Children.Add(img);
+            sp.Children.Add(new TextBlock
+            {
+                Text = folder,
+                FontSize = 12.5,
+                Foreground = _fg,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(11, 0, 0, 0),
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                MaxWidth = 190
+            });
+            sp.Children.Add(new TextBlock
+            {
+                Text = expanded ? "⌃" : "⌄",
+                FontSize = 13,
+                Foreground = _muted,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(8, 0, 0, 0)
+            });
+            row.Child = sp;
+            row.MouseEnter += delegate { row.Background = _hoverBg; };
+            row.MouseLeave += delegate { row.Background = Brushes.Transparent; };
+            row.MouseLeftButtonUp += delegate (object s, MouseButtonEventArgs e)
+            {
+                e.Handled = true;
+                double offset = _allScroll.VerticalOffset;
+                if (expanded) _expandedFolders.Remove(folder);
+                else _expandedFolders.Add(folder);
+                Render();
+                _allScroll.ScrollToVerticalOffset(offset);
+            };
+            return row;
+        }
+
+        // Group letter like the native menu: A-Z for Latin names, pinyin
+        // initial for Chinese names, '#' for everything else.
+        private static char GroupLetter(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return '#';
+            char c = name[0];
+            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'))
+                return char.ToUpper(c);
+            if (c < 0x4E00 || c > 0x9FFF) return '#';
+            try
+            {
+                byte[] bytes = System.Text.Encoding.GetEncoding("GB2312").GetBytes(name.Substring(0, 1));
+                if (bytes.Length < 2) return '#';
+                int code = (bytes[0] - 0xA1) * 94 + (bytes[1] - 0xA1);
+                int[] bounds = new int[]
+                {
+                    45217, 45253, 45761, 46318, 46826, 47010, 47297, 47614,
+                    48119, 49062, 49324, 49896, 50371, 50614, 50622, 50906,
+                    51387, 51446, 52218, 52698, 52980, 53689, 54481
+                };
+                char[] letters = new char[]
+                {
+                    'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'J', 'K', 'L',
+                    'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'W', 'X', 'Y', 'Z'
+                };
+                for (int i = bounds.Length - 1; i >= 0; i--)
+                    if (code >= bounds[i]) return letters[i];
+                return '#';
+            }
+            catch { return '#'; }
         }
 
         private ImageSource EntryIcon(StartEntry entry)
         {
+            return EntryIcon(entry, true);
+        }
+
+        private ImageSource EntryIcon(StartEntry entry, bool jumbo)
+        {
             if (entry.Dock != null && entry.Dock.IconImage != null && entry.Dock.IconImage.Source != null)
                 return entry.Dock.IconImage.Source;
-            return HighResIconCache.GetIcon("fs:" + entry.Path, entry.Path, IntPtr.Zero, true);
+            // List rows are 26px: the extra-large icon is plenty and far
+            // cheaper to extract than the jumbo one.
+            return HighResIconCache.GetIcon("fs:" + entry.Path, entry.Path, IntPtr.Zero, jumbo);
         }
 
         private UIElement BuildTile(StartEntry entry)
@@ -545,18 +888,23 @@ namespace FrostBar
 
         private UIElement BuildRow(StartEntry entry)
         {
+            return BuildRow(entry, false);
+        }
+
+        private UIElement BuildRow(StartEntry entry, bool indented)
+        {
             Border row = new Border
             {
                 Height = 40,
                 CornerRadius = new CornerRadius(9),
                 Padding = new Thickness(9, 4, 9, 4),
-                Margin = new Thickness(0, 1, 6, 1),
+                Margin = new Thickness(indented ? 26 : 0, 1, 6, 1),
                 Background = Brushes.Transparent,
                 Cursor = Cursors.Hand,
                 ToolTip = entry.Name
             };
             StackPanel sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            Image img = new Image { Width = 26, Height = 26, Source = EntryIcon(entry), VerticalAlignment = VerticalAlignment.Center };
+            Image img = new Image { Width = 26, Height = 26, Source = EntryIcon(entry, false), VerticalAlignment = VerticalAlignment.Center };
             RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
             sp.Children.Add(img);
             sp.Children.Add(new TextBlock
@@ -567,7 +915,7 @@ namespace FrostBar
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(11, 0, 0, 0),
                 TextTrimming = TextTrimming.CharacterEllipsis,
-                MaxWidth = 420
+                MaxWidth = 205
             });
             if (entry.IsRunning)
             {
@@ -604,7 +952,11 @@ namespace FrostBar
         {
             if (!IsVisible || _isClosingAnim) return;
             _isClosingAnim = true;
-            TimeSpan dur = TimeSpan.FromMilliseconds(150);
+            _renderToken++;
+            PresentationSource ps = PresentationSource.FromVisual(this);
+            double dpiScale = (ps != null && ps.CompositionTarget != null) ? ps.CompositionTarget.TransformToDevice.M11 : 1.0;
+            _glass.CacheMode = new BitmapCache { RenderAtScale = 1.0, EnableClearType = true };
+            TimeSpan dur = TimeSpan.FromMilliseconds(160);
             CubicEase easeIn = new CubicEase { EasingMode = EasingMode.EaseIn };
             DoubleAnimation op = new DoubleAnimation(0.0, TimeSpan.FromMilliseconds(130)) { EasingFunction = easeIn };
             op.Completed += delegate
@@ -612,6 +964,9 @@ namespace FrostBar
                 if (_isClosingAnim)
                 {
                     _isClosingAnim = false;
+                    _glass.CacheMode = null;
+                    _allList.Children.Clear();
+                    _pinnedGrid.Children.Clear();
                     Hide();
                 }
             };

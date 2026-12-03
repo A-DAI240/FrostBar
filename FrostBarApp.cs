@@ -463,24 +463,7 @@ namespace FrostBar
             {
                 e.Handled = true;
                 _tip.Hide();
-                if (_cfg.UseCustomStartMenu)
-                {
-                    if (_startMenuPopup != null && _startMenuPopup.IsShowingOrOpen)
-                    {
-                        _startMenuPopup.CloseAnimated();
-                    }
-                    else
-                    {
-                        CloseAllPopups();
-                        RefreshWindows(false);
-                        EnsureStartMenu().OpenNear(_items, BuildPopupAnchor(_startBtn));
-                    }
-                }
-                else
-                {
-                    CloseAllPopups();
-                    Native.OpenNativeStartMenu();
-                }
+                ToggleStartMenu();
             };
             _startBtn.MouseRightButtonUp += delegate (object s, MouseButtonEventArgs e)
             {
@@ -1382,6 +1365,38 @@ namespace FrostBar
             return _allAppsPopup;
         }
 
+        private void ToggleStartMenu()
+        {
+            if (_fullscreenHidden) return;
+            if (_cfg.UseCustomStartMenu)
+            {
+                if (_startMenuPopup != null && _startMenuPopup.IsShowingOrOpen)
+                {
+                    _startMenuPopup.CloseAnimated();
+                }
+                else
+                {
+                    CloseAllPopups();
+                    RefreshWindows(false);
+                    try
+                    {
+                        EnsureStartMenu().OpenNear(_items, BuildPopupAnchor(_startBtn));
+                    }
+                    catch (Exception ex)
+                    {
+                        FrostLog.Write("磨砂开始菜单打开失败，已回退原生菜单", ex);
+                        _startMenuPopup = null;
+                        Native.OpenNativeStartMenu();
+                    }
+                }
+            }
+            else
+            {
+                CloseAllPopups();
+                Native.OpenNativeStartMenu();
+            }
+        }
+
         private StartMenuPopup EnsureStartMenu()
         {
             if (_startMenuPopup == null)
@@ -1460,11 +1475,37 @@ namespace FrostBar
             try
             {
                 HighResIconCache.TrimIfLarge();
-                GC.Collect(fullGen2 ? 2 : 1, GCCollectionMode.Optimized, false);
-                if (fullGen2) GC.WaitForPendingFinalizers();
+                if (fullGen2)
+                {
+                    try { System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce; } catch { }
+                    GC.Collect(2, GCCollectionMode.Forced, true);
+                    GC.WaitForPendingFinalizers();
+                    GC.Collect(2, GCCollectionMode.Forced, true);
+                }
+                else GC.Collect(1, GCCollectionMode.Optimized, false);
                 Native.SetProcessWorkingSetSize(Process.GetCurrentProcess().Handle, -1, -1);
             }
             catch { }
+        }
+
+        // Release popup UI trees once hidden so idle memory stays low.
+        // The Start menu shortcut cache is static, so its window can go too.
+        private void ReleaseHiddenPopups()
+        {
+            bool released = false;
+            try
+            {
+                if (_settingsPopup != null && !_settingsPopup.IsVisible) { _settingsPopup.Close(); _settingsPopup = null; released = true; }
+                if (_controlCenterPopup != null && !_controlCenterPopup.IsVisible) { _controlCenterPopup.Close(); _controlCenterPopup = null; released = true; }
+                if (_trayPopup != null && !_trayPopup.IsVisible) { _trayPopup.Close(); _trayPopup = null; released = true; }
+                if (_allAppsPopup != null && !_allAppsPopup.IsVisible) { _allAppsPopup.Close(); _allAppsPopup = null; released = true; }
+                if (_desktopStackPopup != null && !_desktopStackPopup.IsVisible) { _desktopStackPopup.Close(); _desktopStackPopup = null; released = true; }
+                if (_startMenuPopup != null && !_startMenuPopup.IsVisible) { _startMenuPopup.Close(); _startMenuPopup = null; released = true; }
+                if (_previewPopup != null && !_previewPopup.IsVisible) { _previewPopup.Close(); _previewPopup = null; released = true; }
+                if (_radialWheel != null && !_radialWheel.IsOpen && !_radialWheel.IsVisible) { _radialWheel.Close(); _radialWheel = null; released = true; }
+            }
+            catch { }
+            if (released) TrimMemory(true);
         }
 
         private void ToggleControlCenter(FrameworkElement anchor, bool expandWifi)
@@ -1514,10 +1555,21 @@ namespace FrostBar
             else if (!fullscreen && _fullscreenHidden) ExitFullscreenMode();
         }
 
+        // The Ctrl radial wheel must never fight FrostBar's own popups:
+        // while the desktop drawer is open, Ctrl+wheel zooms file icons,
+        // so holding Ctrl there must not also bloom the wheel. Same for
+        // search boxes in other popups. Fullscreen suppresses it too.
+        private void UpdateCtrlSuppression()
+        {
+            if (_ctrlMonitor == null) return;
+            _ctrlMonitor.Suppressed = _fullscreenHidden || IsAnyPopupOpen(false);
+            _ctrlMonitor.WinKeySuppressed = _fullscreenHidden;
+        }
+
         private void EnterFullscreenMode()
         {
             _fullscreenHidden = true;
-            if (_ctrlMonitor != null) _ctrlMonitor.Suppressed = true;
+            UpdateCtrlSuppression();
             CloseAllPopups();
             if (_radialWheel != null && _radialWheel.IsOpen) _radialWheel.CancelAndClose();
             if (_previewDwellTimer != null) _previewDwellTimer.Stop();
@@ -1531,7 +1583,7 @@ namespace FrostBar
         private void ExitFullscreenMode()
         {
             _fullscreenHidden = false;
-            if (_ctrlMonitor != null) _ctrlMonitor.Suppressed = false;
+            UpdateCtrlSuppression();
             if (_userHidden) return;
 
             if (_cfg.OrbMode)
@@ -1687,8 +1739,33 @@ namespace FrostBar
             }
         }
 
+        private DispatcherTimer _saveIconSizeTimer;
+
         private void OnBarPreviewMouseWheel(object sender, MouseWheelEventArgs e)
         {
+            // Ctrl+wheel over the bar resizes the bar and its icons.
+            if ((Keyboard.Modifiers & ModifierKeys.Control) != 0)
+            {
+                e.Handled = true;
+                if (_ctrlMonitor != null) _ctrlMonitor.CancelPendingTrigger();
+                if (_radialWheel != null && _radialWheel.IsOpen) _radialWheel.CancelAndClose();
+                int step = e.Delta > 0 ? 2 : -2;
+                int next = Math.Max(24, Math.Min(52, _cfg.IconSize + step));
+                if (next == _cfg.IconSize) return;
+                _cfg.IconSize = next;
+                ApplyVisualStyle();
+                RebuildAppItemSizes();
+                PositionBar();
+                ShowControlTip("barsize", "任务栏图标 " + next + " px（Ctrl+滚轮调节）", _startBtn);
+                if (_saveIconSizeTimer == null)
+                {
+                    _saveIconSizeTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
+                    _saveIconSizeTimer.Tick += delegate { _saveIconSizeTimer.Stop(); _cfg.Save(); };
+                }
+                _saveIconSizeTimer.Stop();
+                _saveIconSizeTimer.Start();
+                return;
+            }
             if (_volBtn != null && _volBtn.IsMouseOver) return;
             OnAppsPreviewMouseWheel(sender, e);
         }
@@ -1736,6 +1813,7 @@ namespace FrostBar
         private void OpenRadialWheel(bool clickToSelectMode)
         {
             if (_fullscreenHidden) return;
+            if (!clickToSelectMode && IsAnyPopupOpen(false)) return;
             RadialWheelPopup wheel = EnsureRadialWheel();
             CloseAllPopups();
             _tip.Hide();
@@ -1881,7 +1959,8 @@ namespace FrostBar
                 delegate { OpenRadialWheel(false); },
                 delegate { if (_radialWheel != null && _radialWheel.IsOpen) _radialWheel.ExecuteAndClose(); },
                 delegate { if (_radialWheel != null && _radialWheel.IsOpen) _radialWheel.CancelAndClose(); },
-                delegate { if (_radialWheel != null && _radialWheel.IsOpen) _radialWheel.StepPage(1); });
+                delegate { if (_radialWheel != null && _radialWheel.IsOpen) _radialWheel.StepPage(1); },
+                delegate { ToggleStartMenu(); });
 
             if (!_ctrlMonitor.IsInstalled && _cfg.RadialTrigger != RadialTriggerMode.Off && _trayIcon != null)
             {
@@ -1898,6 +1977,11 @@ namespace FrostBar
             {
                 EnterOrbMode();
             }
+            // Warm the Start-menu app cache so its first open is instant.
+            RunAfterMs(2500, delegate { try { EnsureStartMenu().Preload(_items); } catch { } });
+            // Note: other popups are intentionally NOT pre-built; keeping
+            // their UI trees alive costs more memory than the one-time
+            // construction saves. They are released after closing instead.
             UpdateFullscreenMode(true);
 
             _slowTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
@@ -1912,7 +1996,9 @@ namespace FrostBar
                     RefreshSystemStatus();
                 if (_orbWindow != null && _orbWindow.IsVisible)
                     _orbWindow.UpdateStatus(_cachedNet, _cachedVol, _cachedMuted, _cachedImeLabel, _cachedImeIsChinese, CountRunningApps(), _cachedRecycleCount > 0);
-                if (_slowTickCount % 30 == 0 && !_pointerInBar && !IsAnyPopupOpen(true))
+                if (!IsAnyPopupOpen(true))
+                    ReleaseHiddenPopups();
+                if (_slowTickCount % 15 == 0 && !_pointerInBar && !IsAnyPopupOpen(true))
                 {
                     TrimMemory(_slowTickCount % 60 == 0);
                 }
@@ -3228,6 +3314,7 @@ namespace FrostBar
                 Native.EnforceNativeTaskbarHidden();
 
             UpdateFullscreenMode(false);
+            UpdateCtrlSuppression();
             if (_fullscreenHidden) return;
 
             if (_userHidden || _cfg.OrbMode) return;

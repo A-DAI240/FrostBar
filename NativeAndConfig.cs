@@ -192,6 +192,8 @@ namespace FrostBar
         public const byte VK_ESCAPE = 0x1B;
         public const byte VK_SPACE = 0x20;
         public const byte VK_LWIN = 0x5B;
+        public const byte VK_RWIN = 0x5C;
+        public const byte VK_F24 = 0x87;
         public const byte VK_D = 0x44;
         public const byte VK_X = 0x58;
         public const byte VK_A = 0x41;
@@ -2005,6 +2007,7 @@ namespace FrostBar
         public HoverEffectMode HoverEffect;
         public bool HideNativeTaskbar;
         public bool UseCustomStartMenu;
+        public bool DefaultsV2Applied;
         public bool ShowClock;
         public bool ShowImeIndicator;
         public bool ShowSystemControls;
@@ -2043,8 +2046,9 @@ namespace FrostBar
             AutoHide = AutoHideMode.Off;
             HideInFullscreen = true;
             HoverEffect = HoverEffectMode.DockWave;
-            HideNativeTaskbar = false;
+            HideNativeTaskbar = true;
             UseCustomStartMenu = true;
+            DefaultsV2Applied = true;
             ShowClock = true;
             ShowImeIndicator = true;
             ShowSystemControls = true;
@@ -2143,6 +2147,7 @@ namespace FrostBar
             try
             {
                 string[] lines = File.ReadAllLines(ConfigPath, Encoding.UTF8);
+                cfg.DefaultsV2Applied = false; // set true only if the key exists
                 foreach (string raw in lines)
                 {
                     string line = raw.Trim();
@@ -2169,6 +2174,7 @@ namespace FrostBar
                     else if (key == "HoverEffect") { HoverEffectMode h; if (Enum.TryParse<HoverEffectMode>(val, true, out h)) cfg.HoverEffect = h; }
                     else if (key == "HideNativeTaskbar") { bool b; if (bool.TryParse(val, out b)) cfg.HideNativeTaskbar = b; }
                     else if (key == "UseCustomStartMenu") { bool b; if (bool.TryParse(val, out b)) cfg.UseCustomStartMenu = b; }
+                    else if (key == "DefaultsV2Applied") { bool b; if (bool.TryParse(val, out b)) cfg.DefaultsV2Applied = b; }
                     else if (key == "ShowClock") { bool b; if (bool.TryParse(val, out b)) cfg.ShowClock = b; }
                     else if (key == "ShowImeIndicator") { bool b; if (bool.TryParse(val, out b)) cfg.ShowImeIndicator = b; }
                     else if (key == "ShowSystemControls") { bool b; if (bool.TryParse(val, out b)) cfg.ShowSystemControls = b; }
@@ -2219,6 +2225,14 @@ namespace FrostBar
                     : Path.GetFileName(cfg.CatPack.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
                 if (string.IsNullOrEmpty(cfg.CatPack) || cfg.CatPack == "." || cfg.CatPack == "..")
                     cfg.CatPack = "Cat3D";
+
+                if (!cfg.DefaultsV2Applied)
+                {
+                    cfg.HideNativeTaskbar = true;
+                    cfg.UseCustomStartMenu = true;
+                    cfg.DefaultsV2Applied = true;
+                    cfg.Save();
+                }
             }
             catch (Exception ex)
             {
@@ -2259,6 +2273,7 @@ namespace FrostBar
                 lines.Add("HoverEffect=" + HoverEffect.ToString());
                 lines.Add("HideNativeTaskbar=" + HideNativeTaskbar.ToString());
                 lines.Add("UseCustomStartMenu=" + UseCustomStartMenu.ToString());
+                lines.Add("DefaultsV2Applied=" + DefaultsV2Applied.ToString());
                 lines.Add("ShowClock=" + ShowClock.ToString());
                 lines.Add("ShowImeIndicator=" + ShowImeIndicator.ToString());
                 lines.Add("ShowSystemControls=" + ShowSystemControls.ToString());
@@ -2365,7 +2380,14 @@ namespace FrostBar
                 {
                     if (rk == null) return false;
                     object val = rk.GetValue(ValueName);
-                    return val != null && !string.IsNullOrEmpty(val.ToString());
+                    if (val == null || string.IsNullOrEmpty(val.ToString())) return false;
+                    // Self-heal if the exe moved since enabling.
+                    string exe = Process.GetCurrentProcess().MainModule.FileName;
+                    if (val.ToString().IndexOf(exe, StringComparison.OrdinalIgnoreCase) < 0)
+                    {
+                        try { using (RegistryKey wk = Registry.CurrentUser.OpenSubKey(RegPath, true)) { if (wk != null) wk.SetValue(ValueName, "\"" + exe + "\""); } } catch { }
+                    }
+                    return true;
                 }
             }
             catch { return false; }
@@ -2527,7 +2549,7 @@ namespace FrostBar
 
         public static void TrimIfLarge()
         {
-            if (_cache.Count > 120) _cache.Clear();
+            if (_cache.Count > 56) _cache.Clear();
         }
 
         private static BitmapSource HIconToImageSource(IntPtr hIcon, bool destroyAfter)

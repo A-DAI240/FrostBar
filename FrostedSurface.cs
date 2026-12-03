@@ -725,6 +725,16 @@ namespace FrostBar
         private static ControlTemplate _menuTemplate;
         private static Style _menuItemStyle;
 
+        // GPU texture cache for popup bloom/close animations: the panel
+        // scales as one texture instead of re-laying-out every frame.
+        public static void ApplyAnimationCache(FrameworkElement element)
+        {
+            if (element == null) return;
+            PresentationSource ps = PresentationSource.FromVisual(element);
+            double dpiScale = (ps != null && ps.CompositionTarget != null) ? ps.CompositionTarget.TransformToDevice.M11 : 1.0;
+            element.CacheMode = new BitmapCache { RenderAtScale = 1.0, EnableClearType = true };
+        }
+
         public static void ApplySlimScrollBar(ScrollViewer sv)
         {
             if (sv == null) return;
@@ -773,7 +783,7 @@ namespace FrostBar
                     "<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' " +
                     "                 xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='ContextMenu'>" +
                     "  <Border CornerRadius='12' Background='#F0181B24' BorderBrush='#48FFFFFF' BorderThickness='1' Padding='4' Margin='8'>" +
-                    "    <Border.Effect><DropShadowEffect BlurRadius='16' ShadowDepth='3' Opacity='0.48' Color='Black'/></Border.Effect>" +
+                    "    <Border.Effect><DropShadowEffect BlurRadius='10' ShadowDepth='2' Opacity='0.36' Color='Black'/></Border.Effect>" +
                     "    <StackPanel IsItemsHost='True'/>" +
                     "  </Border>" +
                     "</ControlTemplate>";
@@ -811,6 +821,17 @@ namespace FrostBar
             menu.Template = _menuTemplate;
             menu.HasDropShadow = false;
             menu.Resources[typeof(MenuItem)] = _menuItemStyle;
+            // Gentle fade + rise entrance instead of popping in abruptly.
+            menu.Opened += delegate
+            {
+                TranslateTransform rise = new TranslateTransform(0, 6);
+                menu.RenderTransform = rise;
+                CubicEase ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+                menu.BeginAnimation(UIElement.OpacityProperty,
+                    new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(130)) { EasingFunction = ease });
+                rise.BeginAnimation(TranslateTransform.YProperty,
+                    new DoubleAnimation(6.0, 0.0, TimeSpan.FromMilliseconds(150)) { EasingFunction = ease });
+            };
             return menu;
         }
 

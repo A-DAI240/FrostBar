@@ -671,15 +671,17 @@ namespace FrostBar
             _glass.UpdateBackdropPosition(Left, Top);
             _glass.RenderTransformOrigin = origin;
 
-            TimeSpan dur = TimeSpan.FromMilliseconds(210);
-            BackEase spring = new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.14 };
+            TimeSpan dur = TimeSpan.FromMilliseconds(260);
+            ModernUi.ApplyAnimationCache(_glass);
             CubicEase ease = new CubicEase { EasingMode = EasingMode.EaseOut };
 
-            _scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.28, 1.0, dur) { EasingFunction = spring });
-            _scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.22, 1.0, dur) { EasingFunction = spring });
+            _scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.55, 1.0, dur) { EasingFunction = ease });
+            _scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.42, 1.0, dur) { EasingFunction = ease });
             _translate.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(dx, 0.0, dur) { EasingFunction = ease });
             _translate.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(dy, 0.0, dur) { EasingFunction = ease });
-            _glass.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(140)) { EasingFunction = ease });
+            DoubleAnimation fadeIn = new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(170)) { EasingFunction = ease };
+            fadeIn.Completed += delegate { if (!_isClosingAnim) _glass.CacheMode = null; };
+            _glass.BeginAnimation(UIElement.OpacityProperty, fadeIn);
 
             Activate();
         }
@@ -691,6 +693,7 @@ namespace FrostBar
             _outsideClickTimer.Stop();
             if (!IsVisible || _isClosingAnim) return;
             _isClosingAnim = true;
+            ModernUi.ApplyAnimationCache(_glass);
 
             TimeSpan dur = TimeSpan.FromMilliseconds(150);
             CubicEase easeIn = new CubicEase { EasingMode = EasingMode.EaseIn };
@@ -700,12 +703,13 @@ namespace FrostBar
                 if (_isClosingAnim)
                 {
                     _isClosingAnim = false;
+                    _glass.CacheMode = null;
                     Hide();
                     _gridPanel.Children.Clear();
                 }
             };
-            _scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.24, dur) { EasingFunction = easeIn });
-            _scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.18, dur) { EasingFunction = easeIn });
+            _scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.55, dur) { EasingFunction = easeIn });
+            _scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.55, dur) { EasingFunction = easeIn });
             _glass.BeginAnimation(UIElement.OpacityProperty, op);
         }
     }

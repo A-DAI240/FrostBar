@@ -39,6 +39,7 @@ namespace FrostBar
         private Action _onTriggerRelease;
         private Action _onTriggerCancel;
         private Action _onNextPage;
+        private Action _onWinKeyTap;
 
         private IntPtr _hookId = IntPtr.Zero;
         private Native.LowLevelKeyboardProc _proc;
@@ -51,8 +52,12 @@ namespace FrostBar
         private bool _wheelTriggered = false;
         private DateTime _ctrlDownTime = DateTime.MinValue;
         private DateTime _lastCleanCtrlTapTime = DateTime.MinValue;
+        private bool _winDown = false;
+        private bool _winChordDirty = false;
+        private bool _winSynthDown = false;
+        private byte _winVk = Native.VK_LWIN;
 
-        public GlobalCtrlMonitor(AppConfig cfg, Dispatcher dispatcher, Action onTriggerOpen, Action onTriggerRelease, Action onTriggerCancel, Action onNextPage)
+        public GlobalCtrlMonitor(AppConfig cfg, Dispatcher dispatcher, Action onTriggerOpen, Action onTriggerRelease, Action onTriggerCancel, Action onNextPage, Action onWinKeyTap)
         {
             _cfg = cfg;
             _dispatcher = dispatcher;
@@ -60,6 +65,7 @@ namespace FrostBar
             _onTriggerRelease = onTriggerRelease;
             _onTriggerCancel = onTriggerCancel;
             _onNextPage = onNextPage;
+            _onWinKeyTap = onWinKeyTap;
 
             _holdTimer = new DispatcherTimer(DispatcherPriority.Normal, _dispatcher);
             _holdTimer.Interval = TimeSpan.FromMilliseconds(380);
@@ -92,6 +98,18 @@ namespace FrostBar
         // Ctrl in a game can never pop the wheel over it.
         public bool Suppressed { get; set; }
 
+        // Fullscreen/game mode only: leave the Win key completely alone.
+        public bool WinKeySuppressed { get; set; }
+
+        // Ctrl was used for something else (e.g. Ctrl+wheel resize):
+        // do not bloom the wheel when the hold timer fires.
+        public void CancelPendingTrigger()
+        {
+            _chordDirty = true;
+            _wheelTriggered = false;
+            if (_holdTimer != null) _holdTimer.Stop();
+        }
+
         private void Install()
         {
             try
@@ -117,6 +135,67 @@ namespace FrostBar
 
         private IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam)
         {
+            if (nCode >= 0)
+            {
+                int msg0 = wParam.ToInt32();
+                int vk0 = Marshal.ReadInt32(lParam);
+                int flags0 = Marshal.ReadInt32(lParam, 8);
+                if ((flags0 & 0x12) != 0)
+                    return Native.CallNextHookEx(_hookId, nCode, wParam, lParam);
+
+                // Bare Win-key tap opens the FrostBar Start menu instead of
+                // the native one. The real Win press is swallowed entirely
+                // (passing it through lets Windows pop its own menu on
+                // release no matter what dummy keys we inject). If another
+                // key follows, we synthesize Win-down first so Win+E / Win+D
+                // / Win+L etc. still work, and synthesize Win-up on release.
+                if (_cfg.UseCustomStartMenu && !WinKeySuppressed)
+                {
+                    bool isWin = (vk0 == Native.VK_LWIN || vk0 == Native.VK_RWIN);
+                    bool isDown = (msg0 == Native.WM_KEYDOWN || msg0 == Native.WM_SYSKEYDOWN);
+                    bool isUp = (msg0 == Native.WM_KEYUP || msg0 == Native.WM_SYSKEYUP);
+                    if (isWin && isDown)
+                    {
+                        if (!_winDown)
+                        {
+                            _winDown = true;
+                            _winChordDirty = false;
+                            _winSynthDown = false;
+                            _winVk = (byte)vk0;
+                        }
+                        return (IntPtr)1;
+                    }
+                    if (isWin && isUp)
+                    {
+                        bool cleanTap = _winDown && !_winChordDirty;
+                        if (_winSynthDown)
+                            Native.keybd_event(_winVk, 0, Native.KEYEVENTF_KEYUP, UIntPtr.Zero);
+                        _winDown = false;
+                        _winChordDirty = false;
+                        _winSynthDown = false;
+                        if (cleanTap && _onWinKeyTap != null)
+                            _dispatcher.BeginInvoke(new Action(delegate { _onWinKeyTap(); }));
+                        return (IntPtr)1;
+                    }
+                    if (_winDown && isDown && !isWin && !_winChordDirty)
+                    {
+                        _winChordDirty = true;
+                        _winSynthDown = true;
+                        Native.keybd_event(_winVk, 0, 0, UIntPtr.Zero);
+                    }
+                }
+                else if (_winDown)
+                {
+                    // Setting turned off / fullscreen entered mid-press:
+                    // never leave a synthesized Win key stuck down.
+                    if (_winSynthDown)
+                        Native.keybd_event(_winVk, 0, Native.KEYEVENTF_KEYUP, UIntPtr.Zero);
+                    _winDown = false;
+                    _winChordDirty = false;
+                    _winSynthDown = false;
+                }
+            }
+
             if (nCode >= 0 && Suppressed)
             {
                 int suppressedMsg = wParam.ToInt32();
