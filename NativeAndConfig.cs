@@ -864,11 +864,37 @@ namespace FrostBar
             return IsWindowVisible(listView);
         }
 
+        // Show desktop (minimize all) via Shell COM, not synthesized
+        // Win+D, so the Win-key hook can never interfere.
+        public static void ShowDesktop()
+        {
+            try
+            {
+                Type shellType = Type.GetTypeFromProgID("Shell.Application");
+                object shell = Activator.CreateInstance(shellType);
+                shellType.InvokeMember("ToggleDesktop",
+                    System.Reflection.BindingFlags.InvokeMethod, null, shell, null);
+                System.Runtime.InteropServices.Marshal.ReleaseComObject(shell);
+            }
+            catch { SendWinCombo(VK_D); }
+        }
+
         public static void ToggleDesktopIcons()
         {
+            // Directly show/hide the desktop icon layer. The WM_COMMAND
+            // toggle is unreliable while screen-recording overlays are
+            // active, so do both: direct visibility first, then the
+            // shell command only if visibility did not change.
             IntPtr defView = FindDesktopShellView();
-            if (defView != IntPtr.Zero)
-                SendMessage(defView, WM_COMMAND, new IntPtr(0x7402), IntPtr.Zero);
+            if (defView == IntPtr.Zero) return;
+            IntPtr listView = FindWindowEx(defView, IntPtr.Zero, "SysListView32", "FolderView");
+            if (listView != IntPtr.Zero)
+            {
+                bool visible = IsWindowVisible(listView);
+                ShowWindow(listView, visible ? SW_HIDE : SW_SHOW);
+                if (IsWindowVisible(listView) != visible) return;
+            }
+            SendMessage(defView, WM_COMMAND, new IntPtr(0x7402), IntPtr.Zero);
         }
 
         public static void OpenUri(string uri)

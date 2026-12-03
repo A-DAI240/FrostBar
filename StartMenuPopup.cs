@@ -36,6 +36,8 @@ namespace FrostBar
         private AppConfig _cfg;
         private Action<DockItemView> _onDockItemClick;
         private Action _onOpenNativeStart;
+        private Action<string> _onTogglePin;
+        private Func<string, bool> _isPinned;
 
         private FrostedGlassHost _glass;
         private ScaleTransform _scale;
@@ -72,11 +74,14 @@ namespace FrostBar
 
         public bool IsShowingOrOpen { get { return IsVisible && !_isClosingAnim; } }
 
-        public StartMenuPopup(AppConfig cfg, Action<DockItemView> onDockItemClick, Action onOpenNativeStart)
+        public StartMenuPopup(AppConfig cfg, Action<DockItemView> onDockItemClick, Action onOpenNativeStart,
+            Action<string> onTogglePin, Func<string, bool> isPinned)
         {
             _cfg = cfg;
             _onDockItemClick = onDockItemClick;
             _onOpenNativeStart = onOpenNativeStart;
+            _onTogglePin = onTogglePin;
+            _isPinned = isPinned;
 
             WindowStyle = WindowStyle.None;
             ResizeMode = ResizeMode.NoResize;
@@ -883,6 +888,7 @@ namespace FrostBar
                 e.Handled = true;
                 Launch(entry);
             };
+            AttachContextMenu(tile, entry);
             return tile;
         }
 
@@ -936,7 +942,42 @@ namespace FrostBar
                 e.Handled = true;
                 Launch(entry);
             };
+            AttachContextMenu(row, entry);
             return row;
+        }
+
+        private string ResolveExePath(StartEntry entry)
+        {
+            if (entry.Dock != null && !string.IsNullOrEmpty(entry.Dock.ExePath)) return entry.Dock.ExePath;
+            if (string.IsNullOrEmpty(entry.Path)) return null;
+            string resolved = ShortcutHelper.ResolveShortcut(entry.Path);
+            return string.IsNullOrEmpty(resolved) ? entry.Path : resolved;
+        }
+
+        private void AttachContextMenu(FrameworkElement element, StartEntry entry)
+        {
+            element.MouseRightButtonUp += delegate (object s, MouseButtonEventArgs e)
+            {
+                e.Handled = true;
+                string exe = ResolveExePath(entry);
+                ContextMenu menu = ModernUi.CreateFrostedContextMenu();
+                ModernUi.AddMenuItem(menu, "打开", delegate { Launch(entry); });
+                bool pinned = exe != null && _isPinned != null && _isPinned(exe);
+                ModernUi.AddMenuItem(menu, pinned ? "取消固定到任务栏" : "固定到任务栏", delegate
+                {
+                    if (_onTogglePin != null && exe != null) _onTogglePin(exe);
+                    CloseAnimated();
+                });
+                ModernUi.AddMenuItem(menu, "打开文件位置", delegate
+                {
+                    try { Process.Start("explorer.exe", "/select,\"" + (exe ?? entry.Path) + "\""); } catch { }
+                    CloseAnimated();
+                });
+                menu.Opened += delegate { _suppressDeactivate = true; };
+                menu.Closed += delegate { _suppressDeactivate = false; };
+                menu.PlacementTarget = element;
+                menu.IsOpen = true;
+            };
         }
 
         private void Launch(StartEntry entry)
