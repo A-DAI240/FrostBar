@@ -41,6 +41,7 @@ jobs:
           Copy-Item -LiteralPath 'LICENSE' -Destination $packageDir
           Copy-Item -LiteralPath 'README.md' -Destination $packageDir
           Copy-Item -LiteralPath 'README_EN.md' -Destination $packageDir
+          Copy-Item -LiteralPath '使用说明.md' -Destination $packageDir
           Copy-Item -LiteralPath '恢复原生任务栏.bat' -Destination $packageDir
           Copy-Item -LiteralPath 'Pets' -Destination $packageDir -Recurse
 
@@ -65,8 +66,12 @@ jobs:
           ## 本次更新
 
           - **全屏/游戏自动隐藏**：玩游戏或全屏看视频时 FrostBar 自动隐藏，退出全屏自动恢复。
-          - **桌面抽屉缩放**：抽屉内 Ctrl+滚轮调整文件图标与文件名大小，外框同步变大，大屏更易读。
-          - **磨砂玻璃开始菜单**：开始按钮弹出与 FrostBar 同风格的菜单，含固定/运行中应用、全部应用搜索、文件/设置/电源，可在设置中切回原生菜单。
+          - **磨砂玻璃开始菜单**：默认开启并默认隐藏 Windows 原生任务栏；按 Win 键或点 FrostBar 开始按钮打开，Win+E、Win+D、Win+L 等组合键照常。菜单按原生 Win10 布局：左侧图标栏、中间全部应用按字母/拼音首字母分组（含最近添加与可展开子文件夹）、右侧磁贴，顶部可搜索；可在设置中切回原生菜单。
+          - **桌面抽屉缩放**：抽屉内 Ctrl+滚轮或 Alt+滚轮调整文件图标与文件名大小，外框同步变大且位置贴合任务栏；抽屉打开时 Ctrl 轮盘自动暂停，不再冲突。
+          - **任务栏缩放**：鼠标放在任务栏上 Ctrl+滚轮即可调节任务栏和图标大小，自动保存。
+          - **流畅度与内存优化**：开始菜单与设置、控制中心、托盘等弹窗打开更快更顺；弹窗关闭后释放界面，平时内存约 12M（作者实测）。
+          - **设置面板修复**：固定高度并限制在屏幕内，切换标签不再跳动或超出桌面。
+          - **附使用说明**：便携包内新增《使用说明.md》。
           - **可靠性修复**：原生任务栏恢复、桌面整理撤销、配置保存与 Ctrl 轮盘钩子等多项修复。
 
           下载 FrostBar-Portable.zip，解压后运行 FrostBar.exe 即可（请保留 Pets 文件夹）。
