@@ -281,6 +281,8 @@ namespace FrostBar
         private double _hideProgress = 0.0;
         private double _targetHideProgress = 0.0;
         private bool _userHidden = false;
+        private bool _fullscreenHidden = false;
+        private DateTime _nextFullscreenCheckUtc = DateTime.MinValue;
         private DateTime _lastMouseSeen = DateTime.Now;
         private double _lastAppliedPosDip = double.NaN;
         private bool _appliedVerticalLayout = false;
@@ -1443,6 +1445,66 @@ namespace FrostBar
             if (_allAppsPopup != null && _allAppsPopup.IsShowingOrOpen) _allAppsPopup.CloseAnimated();
         }
 
+        // ==================== FULLSCREEN / GAME MODE ====================
+        // A borderless-fullscreen game sits under every Topmost window, so
+        // the only correct behavior is to get completely out of the way:
+        // hide bar/orb/cat/popups, pause the Ctrl wheel and the refresh
+        // timers, and come back when the foreground app leaves fullscreen.
+
+        private void UpdateFullscreenMode(bool force)
+        {
+            if (!_cfg.HideInFullscreen)
+            {
+                if (_fullscreenHidden) ExitFullscreenMode();
+                return;
+            }
+
+            DateTime now = DateTime.UtcNow;
+            if (!force && now < _nextFullscreenCheckUtc) return;
+            _nextFullscreenCheckUtc = now.AddMilliseconds(_fullscreenHidden ? 500 : 200);
+
+            bool fullscreen = Native.IsForegroundFullscreen();
+            if (fullscreen && !_fullscreenHidden) EnterFullscreenMode();
+            else if (!fullscreen && _fullscreenHidden) ExitFullscreenMode();
+        }
+
+        private void EnterFullscreenMode()
+        {
+            _fullscreenHidden = true;
+            if (_ctrlMonitor != null) _ctrlMonitor.Suppressed = true;
+            CloseAllPopups();
+            if (_radialWheel != null && _radialWheel.IsOpen) _radialWheel.CancelAndClose();
+            if (_previewDwellTimer != null) _previewDwellTimer.Stop();
+            _tip.Hide();
+            if (_catPet != null) _catPet.SetEnabled(false);
+            if (_orbWindow != null) _orbWindow.Hide();
+            Hide();
+            DetachRendering();
+        }
+
+        private void ExitFullscreenMode()
+        {
+            _fullscreenHidden = false;
+            if (_ctrlMonitor != null) _ctrlMonitor.Suppressed = false;
+            if (_userHidden) return;
+
+            if (_cfg.OrbMode)
+            {
+                FloatingOrbWindow orb = EnsureOrb();
+                orb.UpdateStatus(_cachedNet, _cachedVol, _cachedMuted, _cachedImeLabel, _cachedImeIsChinese, CountRunningApps(), _cachedRecycleCount > 0);
+                orb.ShowOrb();
+            }
+            else
+            {
+                Show();
+                ApplyVisualStyle();
+                PositionBar();
+            }
+            RefreshSystemStatus();
+            RefreshWindows(true);
+            RefreshImeStatus(true);
+        }
+
         private DockEdge GetCurrentDockEdge()
         {
             if (_cfg.AnchorMode == BarAnchorMode.LeftCenter) return DockEdge.Left;
@@ -1499,6 +1561,11 @@ namespace FrostBar
             _cfg.Save();
             if (_catPet != null) _catPet.SetEnabled(false);
             Hide();
+            if (_fullscreenHidden)
+            {
+                if (_orbWindow != null) _orbWindow.Hide();
+                return;
+            }
             FloatingOrbWindow orb = EnsureOrb();
             orb.UpdateStatus(_cachedNet, _cachedVol, _cachedMuted, _cachedImeLabel, _cachedImeIsChinese, CountRunningApps(), _cachedRecycleCount > 0);
             orb.ShowOrb();
@@ -1511,6 +1578,7 @@ namespace FrostBar
             _cfg.OrbMode = false;
             _cfg.Save();
             if (_orbWindow != null) _orbWindow.Hide();
+            if (_fullscreenHidden) return;
             Show();
             ApplyVisualStyle();
             RebuildAppItemSizes();
@@ -1621,6 +1689,7 @@ namespace FrostBar
 
         private void OpenRadialWheel(bool clickToSelectMode)
         {
+            if (_fullscreenHidden) return;
             RadialWheelPopup wheel = EnsureRadialWheel();
             CloseAllPopups();
             _tip.Hide();
@@ -1783,11 +1852,12 @@ namespace FrostBar
             {
                 EnterOrbMode();
             }
+            UpdateFullscreenMode(true);
 
             _slowTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
             _slowTimer.Tick += delegate
             {
-                if (_userHidden) return;
+                if (_userHidden || _fullscreenHidden) return;
                 RefreshWindows(false);
                 _clockTime.Text = DateTime.Now.ToString("HH:mm");
                 _clockDate.Text = DateTime.Now.ToString("M/d");
@@ -1813,7 +1883,7 @@ namespace FrostBar
             _imeTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
             _imeTimer.Tick += delegate
             {
-                if (_userHidden || (!_cfg.ShowImeIndicator && !_cfg.OrbMode)) return;
+                if (_userHidden || _fullscreenHidden || (!_cfg.ShowImeIndicator && !_cfg.OrbMode)) return;
                 CaptureLastRealFg();
                 RefreshImeStatus(false);
             };
@@ -1831,7 +1901,7 @@ namespace FrostBar
             _previewDwellTimer.Tick += delegate
             {
                 _previewDwellTimer.Stop();
-                if (!_pointerInBar) return;
+                if (_fullscreenHidden || !_pointerInBar) return;
                 if (IsAnyPopupOpen(false)) return;
                 if (_pendingPreviewIndex >= 0 && _pendingPreviewIndex < _items.Count)
                 {
@@ -2054,6 +2124,7 @@ namespace FrostBar
             {
                 Dispatcher.BeginInvoke(new Action(delegate
                 {
+                    if (_fullscreenHidden) return;
                     if (_userHidden)
                     {
                         _userHidden = false;
@@ -2109,6 +2180,8 @@ namespace FrostBar
         private void WinEventCallback(IntPtr hHook, uint eventType, IntPtr hwnd, int idObj, int idChild, uint thread, uint time)
         {
             if (idObj != 0 || hwnd == IntPtr.Zero || hwnd == _hwnd) return;
+            if (eventType == Native.EVENT_SYSTEM_FOREGROUND)
+                Dispatcher.BeginInvoke(new Action(delegate { UpdateFullscreenMode(true); }));
             if ((DateTime.Now - _lastWinRefresh).TotalMilliseconds < 120) return;
             _lastWinRefresh = DateTime.Now;
             Dispatcher.BeginInvoke(new Action(delegate { RefreshWindows(false); }));
@@ -2134,7 +2207,9 @@ namespace FrostBar
 
         private void OnSettingsChanged()
         {
+            if (!_cfg.HideInFullscreen && _fullscreenHidden) ExitFullscreenMode();
             ApplyVisualStyle();
+            UpdateFullscreenMode(true);
             RebuildAppItemSizes();
             PositionBar();
             if (_cfg.AutoHide == AutoHideMode.Off)
@@ -2158,7 +2233,7 @@ namespace FrostBar
             {
                 _catPet.SetCompactPerchMode(vert);
                 _catPet.ApplySettings();
-                _catPet.SetEnabled(_cfg.ShowCatPet && !_cfg.OrbMode);
+                _catPet.SetEnabled(_cfg.ShowCatPet && !_cfg.OrbMode && !_fullscreenHidden);
             }
             double topPad = (_cfg.ShowCatPet && _catPet != null) ? _catPet.RoofHeight : FrostedGlassHost.ShadowPad;
             _glass.Margin = new Thickness(FrostedGlassHost.ShadowPad, topPad, FrostedGlassHost.ShadowPad, FrostedGlassHost.ShadowPad);
@@ -2507,6 +2582,7 @@ namespace FrostBar
 
         private void RefreshWindows(bool forceRebuild)
         {
+            if (_fullscreenHidden) return;
             IntPtr fg = Native.GetForegroundWindow();
             List<WindowEntry> running = EnumerateTaskbarWindows(fg);
 
@@ -2930,6 +3006,7 @@ namespace FrostBar
 
         private void EnsureRendering()
         {
+            if (_fullscreenHidden) return;
             if (!_renderingAttached)
             {
                 _lastFrameSec = _frameClock.Elapsed.TotalSeconds;
@@ -3102,6 +3179,9 @@ namespace FrostBar
         {
             if (_cfg.HideNativeTaskbar)
                 Native.EnforceNativeTaskbarHidden();
+
+            UpdateFullscreenMode(false);
+            if (_fullscreenHidden) return;
 
             if (_userHidden || _cfg.OrbMode) return;
             if (IsAnyPopupOpen(true))
