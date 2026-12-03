@@ -140,21 +140,23 @@ namespace FrostBar
             Point origin;
             PopupPositioner.ComputePosition(anchor, ActualWidth, ActualHeight, FrostedGlassHost.ShadowPad, 4.0, out left, out top, out origin, out dx, out dy);
 
-            Left = Math.Round(left);
-            Top = Math.Round(top);
+            Left = Math.Round(Math.Max(4.0, Math.Min(left, SystemParameters.PrimaryScreenWidth - ActualWidth - 4.0)));
+            Top = Math.Round(Math.Max(4.0, Math.Min(top, SystemParameters.PrimaryScreenHeight - ActualHeight - 4.0)));
             _glass.UpdateClipGeometry();
             _glass.UpdateBackdropPosition(Left, Top);
             _glass.RenderTransformOrigin = origin;
 
-            TimeSpan dur = TimeSpan.FromMilliseconds(230);
-            BackEase spring = new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.14 };
+            TimeSpan dur = TimeSpan.FromMilliseconds(260);
+            ModernUi.ApplyAnimationCache(_glass);
             CubicEase ease = new CubicEase { EasingMode = EasingMode.EaseOut };
 
-            _scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.28, 1.0, dur) { EasingFunction = spring });
-            _scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.20, 1.0, dur) { EasingFunction = spring });
+            _scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.55, 1.0, dur) { EasingFunction = ease });
+            _scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.42, 1.0, dur) { EasingFunction = ease });
             _translate.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(dx, 0.0, dur) { EasingFunction = ease });
             _translate.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(dy, 0.0, dur) { EasingFunction = ease });
-            _glass.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(150)) { EasingFunction = ease });
+            DoubleAnimation fadeIn = new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(170)) { EasingFunction = ease };
+            fadeIn.Completed += delegate { if (!_isClosingAnim) _glass.CacheMode = null; };
+            _glass.BeginAnimation(UIElement.OpacityProperty, fadeIn);
 
             Activate();
         }
@@ -163,6 +165,7 @@ namespace FrostBar
         {
             if (!IsVisible || _isClosingAnim) return;
             _isClosingAnim = true;
+            ModernUi.ApplyAnimationCache(_glass);
 
             TimeSpan dur = TimeSpan.FromMilliseconds(160);
             CubicEase easeIn = new CubicEase { EasingMode = EasingMode.EaseIn };
@@ -173,12 +176,13 @@ namespace FrostBar
                 if (_isClosingAnim)
                 {
                     _isClosingAnim = false;
+                    _glass.CacheMode = null;
                     Hide();
                 }
             };
 
-            _scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.22, dur) { EasingFunction = easeIn });
-            _scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.15, dur) { EasingFunction = easeIn });
+            _scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.55, dur) { EasingFunction = easeIn });
+            _scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.55, dur) { EasingFunction = easeIn });
             _translate.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(22.0, dur) { EasingFunction = easeIn });
             _glass.BeginAnimation(UIElement.OpacityProperty, op);
         }
@@ -196,7 +200,17 @@ namespace FrostBar
             _glass.RenderTransform = tg;
 
             StackPanel root = new StackPanel();
-            _glass.Child = root;
+            // Cap height to the screen and scroll, so the panel never
+            // extends past the desktop edge with settings cut off.
+            ScrollViewer scroller = new ScrollViewer
+            {
+                Content = root,
+                Height = Math.Max(480.0, Math.Min(820.0, SystemParameters.PrimaryScreenHeight * 0.82)),
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+            };
+            ModernUi.ApplySlimScrollBar(scroller);
+            _glass.Child = scroller;
             Content = _glass;
 
             // Header
@@ -569,6 +583,9 @@ namespace FrostBar
             if (IsVisible)
             {
                 UpdateLayout();
+                // Taller tab must not push the panel past the screen bottom.
+                Top = Math.Round(Math.Max(4.0, Math.Min(Top, SystemParameters.PrimaryScreenHeight - ActualHeight - 4.0)));
+                Left = Math.Round(Math.Max(4.0, Math.Min(Left, SystemParameters.PrimaryScreenWidth - ActualWidth - 4.0)));
                 _glass.UpdateClipGeometry();
                 _glass.UpdateBackdropPosition(Left, Top);
             }
