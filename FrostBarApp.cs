@@ -1027,7 +1027,7 @@ namespace FrostBar
             _desktopBtn.MouseLeftButtonUp += delegate (object s, MouseButtonEventArgs e)
             {
                 e.Handled = true;
-                Native.SendWinCombo(Native.VK_D);
+                Native.ShowDesktop();
             };
             _rightZone.Children.Add(_desktopBtn);
         }
@@ -1419,7 +1419,9 @@ namespace FrostBar
                             HandleItemLeftClick(it);
                         }
                     },
-                    delegate { Native.OpenNativeStartMenu(); });
+                    delegate { Native.OpenNativeStartMenu(); },
+                    TogglePinPath,
+                    delegate (string p) { return AppConfig.ContainsPath(_cfg.PinnedPaths, p); });
             }
             return _startMenuPopup;
         }
@@ -2318,6 +2320,17 @@ namespace FrostBar
             if ((DateTime.Now - _lastWinRefresh).TotalMilliseconds < 120) return;
             _lastWinRefresh = DateTime.Now;
             Dispatcher.BeginInvoke(new Action(delegate { RefreshWindows(false); }));
+        }
+
+        private void TogglePinPath(string exePath)
+        {
+            if (string.IsNullOrEmpty(exePath)) return;
+            if (AppConfig.ContainsPath(_cfg.PinnedPaths, exePath))
+                _cfg.PinnedPaths.RemoveAll(delegate (string p) { return string.Equals(p, exePath, StringComparison.OrdinalIgnoreCase); });
+            else if (File.Exists(exePath))
+                _cfg.PinnedPaths.Add(exePath);
+            _cfg.Save();
+            RefreshWindows(true);
         }
 
         private void PinExeFromPopup(string exePath)

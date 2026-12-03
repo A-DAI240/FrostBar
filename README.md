@@ -20,6 +20,16 @@
   <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="License" />
 </p>
 
+<p align="center">
+  <img src="docs/screenshots/demo.gif" alt="FrostBar 演示" width="920" />
+</p>
+
+| 磨砂开始菜单 | 桌面抽屉 |
+| :---: | :---: |
+| ![磨砂开始菜单](docs/screenshots/start-menu.jpg) | ![桌面抽屉](docs/screenshots/desktop-drawer.jpg) |
+| **Ctrl 径向轮盘** | **悬浮球** |
+| ![Ctrl 径向轮盘](docs/screenshots/radial-wheel.jpg) | ![悬浮球](docs/screenshots/floating-orb.jpg) |
+
 ---
 
 ## 💡 为什么选择 FrostBar？（核心优势对比）

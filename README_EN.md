@@ -20,6 +20,16 @@
   <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="License" />
 </p>
 
+<p align="center">
+  <img src="docs/screenshots/demo.gif" alt="FrostBar demo" width="920" />
+</p>
+
+| Frosted Start menu | Desktop drawer |
+| :---: | :---: |
+| ![Frosted Start menu](docs/screenshots/start-menu.jpg) | ![Desktop drawer](docs/screenshots/desktop-drawer.jpg) |
+| **Ctrl radial wheel** | **Floating orb** |
+| ![Ctrl radial wheel](docs/screenshots/radial-wheel.jpg) | ![Floating orb](docs/screenshots/floating-orb.jpg) |
+
 ---
 
 ## 💡 Why FrostBar? (Core Advantages)
