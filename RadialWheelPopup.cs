@@ -66,7 +66,7 @@ namespace FrostBar
             _holdTimer.Tick += delegate
             {
                 _holdTimer.Stop();
-                if (_ctrlDown && !_chordDirty && !_wheelTriggered && _cfg.RadialTrigger == RadialTriggerMode.HoldCtrl)
+                if (!Suppressed && _ctrlDown && !_chordDirty && !_wheelTriggered && _cfg.RadialTrigger == RadialTriggerMode.HoldCtrl)
                 {
                     bool lmbDown = (Native.GetAsyncKeyState(0x01) & 0x8000) != 0;
                     bool rmbDown = (Native.GetAsyncKeyState(0x02) & 0x8000) != 0;
@@ -87,6 +87,10 @@ namespace FrostBar
         {
             get { return _hookId != IntPtr.Zero; }
         }
+
+        // Game/fullscreen mode: pass every key through untouched so holding
+        // Ctrl in a game can never pop the wheel over it.
+        public bool Suppressed { get; set; }
 
         private void Install()
         {
@@ -113,6 +117,25 @@ namespace FrostBar
 
         private IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam)
         {
+            if (nCode >= 0 && Suppressed)
+            {
+                int suppressedMsg = wParam.ToInt32();
+                int suppressedVk = Marshal.ReadInt32(lParam);
+                if (suppressedMsg == Native.WM_KEYDOWN || suppressedMsg == Native.WM_SYSKEYDOWN)
+                {
+                    if (suppressedVk == Native.VK_RCONTROL) _rightCtrlDown = true;
+                    else if (suppressedVk == Native.VK_LCONTROL || suppressedVk == Native.VK_CONTROL) _leftCtrlDown = true;
+                }
+                else if (suppressedMsg == Native.WM_KEYUP || suppressedMsg == Native.WM_SYSKEYUP)
+                {
+                    if (suppressedVk == Native.VK_RCONTROL) _rightCtrlDown = false;
+                    else if (suppressedVk == Native.VK_LCONTROL || suppressedVk == Native.VK_CONTROL) _leftCtrlDown = false;
+                }
+                _wheelTriggered = false;
+                _chordDirty = true;
+                return Native.CallNextHookEx(_hookId, nCode, wParam, lParam);
+            }
+
             if (nCode >= 0 && _cfg.RadialTrigger != RadialTriggerMode.Off)
             {
                 int msg = wParam.ToInt32();

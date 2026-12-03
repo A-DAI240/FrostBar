@@ -54,6 +54,7 @@ namespace FrostBar
         private readonly Dictionary<OrbShapeMode, Border> _orbShapePills = new Dictionary<OrbShapeMode, Border>();
 
         private ModernToggle _tgLockPos;
+        private ModernToggle _tgHideFullscreen;
         private ModernToggle _tgHideNative;
         private ModernToggle _tgDesktopIcons;
         private ModernToggle _tgAutoStart;
@@ -382,17 +383,23 @@ namespace FrostBar
             p1.Children.Add(radialCard);
 
             Border hideCard = MakeGroupCard("任务栏自动隐藏");
+            StackPanel spHide = (StackPanel)hideCard.Child;
             UniformGrid autoHideGrid = new UniformGrid { Columns = 3 };
             AddChoicePill(autoHideGrid, _autoHidePills, AutoHideMode.Off, "常驻显示", delegate { _cfg.AutoHide = AutoHideMode.Off; OnControlChanged(); });
             AddChoicePill(autoHideGrid, _autoHidePills, AutoHideMode.Smart, "智能避让", delegate { _cfg.AutoHide = AutoHideMode.Smart; OnControlChanged(); });
             AddChoicePill(autoHideGrid, _autoHidePills, AutoHideMode.Always, "自动隐藏", delegate { _cfg.AutoHide = AutoHideMode.Always; OnControlChanged(); });
-            ((StackPanel)hideCard.Child).Children.Add(autoHideGrid);
-            ((StackPanel)hideCard.Child).Children.Add(new TextBlock
+            spHide.Children.Add(autoHideGrid);
+            spHide.Children.Add(new TextBlock
             {
                 Text = "隐藏后将鼠标轻触屏幕最底边即可顺滑滑出",
                 FontSize = 10.5,
                 Foreground = new SolidColorBrush(Color.FromArgb(145, 210, 220, 236)),
                 Margin = new Thickness(2, 6, 0, 0)
+            });
+            _tgHideFullscreen = AddToggleRow(spHide, "全屏/游戏时自动隐藏", "游戏或视频全屏时隐藏主栏与悬浮球并暂停 Ctrl 轮盘，退出自动恢复", delegate
+            {
+                _cfg.HideInFullscreen = !_cfg.HideInFullscreen;
+                OnControlChanged();
             });
             p1.Children.Add(hideCard);
 
@@ -779,6 +786,7 @@ namespace FrostBar
                 _lblOrbScale.Text = _cfg.OrbScalePercent.ToString() + "%";
 
                 _tgLockPos.SetState(_cfg.LockPosition, animateToggles);
+                _tgHideFullscreen.SetState(_cfg.HideInFullscreen, animateToggles);
                 _tgHideNative.SetState(_cfg.HideNativeTaskbar, animateToggles);
                 _tgDesktopIcons.SetState(!Native.AreDesktopIconsVisible(), animateToggles);
                 _tgAutoStart.SetState(AutoStartHelper.IsEnabled(), animateToggles);

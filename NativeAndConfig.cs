@@ -152,7 +152,10 @@ namespace FrostBar
         public const int WS_EX_APPWINDOW = 0x00040000;
         public const int WS_EX_NOACTIVATE = 0x08000000;
 
+        public const int GWL_STYLE = -16;
         public const int GWL_EXSTYLE = -20;
+        public const int WS_CAPTION = 0x00C00000;
+        public const uint MONITOR_DEFAULTTONEAREST = 0x00000002;
         public const int GCLP_HICON = -14;
         public const int GCLP_HICONSM = -34;
 
@@ -296,6 +299,15 @@ namespace FrostBar
         }
 
         [StructLayout(LayoutKind.Sequential)]
+        public struct MONITORINFO
+        {
+            public int cbSize;
+            public RECT rcMonitor;
+            public RECT rcWork;
+            public uint dwFlags;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
         public struct POINT
         {
             public int X;
@@ -426,6 +438,66 @@ namespace FrostBar
 
         [DllImport("user32.dll")]
         public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+
+        [DllImport("shell32.dll")]
+        public static extern int SHQueryUserNotificationState(out int pquns);
+
+        // True when the foreground app owns the whole monitor: a borderless
+        // fullscreen game/video, an exclusive Direct3D fullscreen app, or a
+        // presentation. A merely maximized window still has a caption and
+        // does not count, so normal desktop work never triggers game mode.
+        public static bool IsForegroundFullscreen()
+        {
+            try
+            {
+                int state;
+                // QUNS_RUNNING_D3D_FULL_SCREEN = 3, QUNS_PRESENTATION_MODE = 4
+                if (SHQueryUserNotificationState(out state) == 0 && (state == 3 || state == 4))
+                    return true;
+            }
+            catch { }
+
+            IntPtr fg = GetForegroundWindow();
+            if (fg == IntPtr.Zero || !IsWindowVisible(fg) || IsIconic(fg) || IsZoomed(fg))
+                return false;
+
+            uint pid;
+            GetWindowThreadProcessId(fg, out pid);
+            if (pid == (uint)Process.GetCurrentProcess().Id) return false;
+
+            StringBuilder cls = new StringBuilder(64);
+            GetClassName(fg, cls, cls.Capacity);
+            string c = cls.ToString();
+            if (c == "Progman" || c == "WorkerW" || c == "Shell_TrayWnd" ||
+                c == "Shell_SecondaryTrayWnd" || c == "MultitaskingViewFrame" ||
+                c == "TaskSwitcherWnd" || c == "XamlExplorerHostIslandWindow")
+                return false;
+
+            int style = GetWindowLong(fg, GWL_STYLE);
+            if ((style & WS_CAPTION) != 0) return false;
+
+            RECT r;
+            if (!GetWindowRect(fg, out r)) return false;
+
+            IntPtr monitor = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+            if (monitor == IntPtr.Zero) return false;
+
+            MONITORINFO mi = new MONITORINFO();
+            mi.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
+            if (!GetMonitorInfo(monitor, ref mi)) return false;
+
+            const int tol = 2;
+            return r.Left <= mi.rcMonitor.Left + tol &&
+                   r.Top <= mi.rcMonitor.Top + tol &&
+                   r.Right >= mi.rcMonitor.Right - tol &&
+                   r.Bottom >= mi.rcMonitor.Bottom - tol;
+        }
 
         [DllImport("user32.dll")]
         public static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, uint nFlags);
@@ -1929,6 +2001,7 @@ namespace FrostBar
         public double CustomTop;
         public bool LockPosition;
         public AutoHideMode AutoHide;
+        public bool HideInFullscreen;
         public HoverEffectMode HoverEffect;
         public bool HideNativeTaskbar;
         public bool ShowClock;
@@ -1967,6 +2040,7 @@ namespace FrostBar
             CustomTop = -1;
             LockPosition = false;
             AutoHide = AutoHideMode.Off;
+            HideInFullscreen = true;
             HoverEffect = HoverEffectMode.DockWave;
             HideNativeTaskbar = false;
             ShowClock = true;
@@ -2089,6 +2163,7 @@ namespace FrostBar
                     else if (key == "CustomTop") { double d; if (double.TryParse(val, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out d)) cfg.CustomTop = d; }
                     else if (key == "LockPosition") { bool b; if (bool.TryParse(val, out b)) cfg.LockPosition = b; }
                     else if (key == "AutoHide") { AutoHideMode m; if (Enum.TryParse<AutoHideMode>(val, true, out m)) cfg.AutoHide = m; }
+                    else if (key == "HideInFullscreen") { bool b; if (bool.TryParse(val, out b)) cfg.HideInFullscreen = b; }
                     else if (key == "HoverEffect") { HoverEffectMode h; if (Enum.TryParse<HoverEffectMode>(val, true, out h)) cfg.HoverEffect = h; }
                     else if (key == "HideNativeTaskbar") { bool b; if (bool.TryParse(val, out b)) cfg.HideNativeTaskbar = b; }
                     else if (key == "ShowClock") { bool b; if (bool.TryParse(val, out b)) cfg.ShowClock = b; }
@@ -2177,6 +2252,7 @@ namespace FrostBar
                 lines.Add("CustomTop=" + CustomTop.ToString(System.Globalization.CultureInfo.InvariantCulture));
                 lines.Add("LockPosition=" + LockPosition.ToString());
                 lines.Add("AutoHide=" + AutoHide.ToString());
+                lines.Add("HideInFullscreen=" + HideInFullscreen.ToString());
                 lines.Add("HoverEffect=" + HoverEffect.ToString());
                 lines.Add("HideNativeTaskbar=" + HideNativeTaskbar.ToString());
                 lines.Add("ShowClock=" + ShowClock.ToString());
