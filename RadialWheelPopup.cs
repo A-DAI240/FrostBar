@@ -56,6 +56,21 @@ namespace FrostBar
         private bool _winChordDirty = false;
         private bool _winSynthDown = false;
         private byte _winVk = Native.VK_LWIN;
+        private DateTime _winSynthDownUtc = DateTime.MinValue;
+        private DateTime _winDownUtc = DateTime.MinValue;
+        private DateTime _lastHookRefreshUtc = DateTime.MinValue;
+        private bool _ctrlAdopted = false;
+        private DateTime _lastResyncLogUtc = DateTime.MinValue;
+
+        // Recovery events can repeat while a key is being rescued; writing
+        // to disk on the UI thread for every one of them adds jitter to
+        // the very trigger path we are protecting, so log at most 1/min.
+        private void LogResync(string message)
+        {
+            if ((DateTime.UtcNow - _lastResyncLogUtc).TotalSeconds < 60) return;
+            _lastResyncLogUtc = DateTime.UtcNow;
+            FrostLog.Write(message);
+        }
 
         public GlobalCtrlMonitor(AppConfig cfg, Dispatcher dispatcher, Action onTriggerOpen, Action onTriggerRelease, Action onTriggerCancel, Action onNextPage, Action onWinKeyTap)
         {
@@ -101,6 +116,7 @@ namespace FrostBar
         // Fullscreen/game mode only: leave the Win key completely alone.
         public bool WinKeySuppressed { get; set; }
 
+
         // Ctrl was used for something else (e.g. Ctrl+wheel resize):
         // do not bloom the wheel when the hold timer fires.
         public void CancelPendingTrigger()
@@ -108,6 +124,112 @@ namespace FrostBar
             _chordDirty = true;
             _wheelTriggered = false;
             if (_holdTimer != null) _holdTimer.Stop();
+        }
+
+        private static bool PhysDown(int vk)
+        {
+            return (Native.GetAsyncKeyState(vk) & 0x8000) != 0;
+        }
+
+        // Self-heal for long runs: Windows can silently drop a low-level
+        // keyboard hook (e.g. when the UI thread stalls on a forced GC),
+        // and a single missed key-up then leaves our Ctrl/Win state stuck:
+        // the wheel never triggers, Win falls back to the native menu, and
+        // a synthesized Win key left down turns plain typing into Win+key
+        // shortcuts. Called on the UI thread from the app's poll timer;
+        // reconciles our flags with the physical key state.
+        public void ResyncKeyState()
+        {
+            try
+            {
+                bool lPhys = PhysDown(Native.VK_LCONTROL);
+                bool rPhys = PhysDown(Native.VK_RCONTROL);
+
+                if (_ctrlDown && !lPhys && !rPhys)
+                {
+                    // Missed Ctrl key-up: clear the stuck press without
+                    // executing whatever the wheel was pointing at.
+                    _leftCtrlDown = false;
+                    _rightCtrlDown = false;
+                    _ctrlAdopted = false;
+                    _chordDirty = false;
+                    _wheelTriggered = false;
+                    if (_holdTimer != null) _holdTimer.Stop();
+                    LogResync("Ctrl 状态卡住（漏掉抬起事件），已自动恢复");
+                }
+                else if (!_ctrlDown && (lPhys || rPhys) && !_wheelTriggered && !Suppressed
+                    && _cfg.RadialTrigger != RadialTriggerMode.Off)
+                {
+                    // Missed Ctrl key-down (hook dropped it): adopt the
+                    // physical press so Hold-Ctrl works again without
+                    // waiting for the next hook refresh. The press is
+                    // marked adopted: if the real hook event still
+                    // arrives afterwards, it re-times the hold from the
+                    // actual event, so normal presses keep their exact
+                    // original trigger timing (no poll-interval jitter).
+                    _leftCtrlDown = lPhys;
+                    _rightCtrlDown = rPhys;
+                    _ctrlAdopted = true;
+                    _chordDirty = false;
+                    _ctrlDownTime = DateTime.UtcNow;
+                    if (_cfg.RadialTrigger == RadialTriggerMode.HoldCtrl)
+                    {
+                        if (_holdTimer != null) { _holdTimer.Stop(); _holdTimer.Start(); }
+                    }
+                    LogResync("Ctrl 按下事件丢失，已按物理状态自动恢复");
+                }
+
+                if (_winSynthDown && _winSynthDownUtc != DateTime.MinValue
+                    && (DateTime.UtcNow - _winSynthDownUtc).TotalMilliseconds > 3000)
+                {
+                    // A synthesized Win key must never stay down: while it
+                    // is stuck, every letter typed fires a Win+key system
+                    // shortcut. Legit Win chords finish far faster than 3s.
+                    Native.keybd_event(_winVk, 0, Native.KEYEVENTF_KEYUP, UIntPtr.Zero);
+                    _winSynthDown = false;
+                    _winDown = false;
+                    _winChordDirty = false;
+                    LogResync("合成 Win 键卡住超过 3 秒，已强制抬起恢复");
+                }
+                else if (_winDown && !_winSynthDown && _winDownUtc != DateTime.MinValue
+                    && (DateTime.UtcNow - _winDownUtc).TotalMilliseconds > 2500)
+                {
+                    // NOTE: do NOT gate this on GetAsyncKeyState for Win.
+                    // The hook swallows the Win press, so the async state
+                    // does not reliably show it as down; clearing on that
+                    // signal races the poll timer and eats normal presses
+                    // (menu then opens only "sometimes"). A bare Win press
+                    // stuck for >2.5s with no chord can only be a missed
+                    // key-up from a dropped hook, so time alone decides.
+                    _winDown = false;
+                    _winChordDirty = false;
+                    LogResync("Win 按下状态卡住超过 2.5 秒，已自动清除");
+                }
+            }
+            catch { }
+        }
+
+        // Windows removes low-level hooks without telling us; the stored
+        // handle then looks valid forever. Reinstalling every few minutes
+        // while no relevant key is held bounds any silent outage.
+        public void RefreshHookIfIdle()
+        {
+            try
+            {
+                if ((DateTime.UtcNow - _lastHookRefreshUtc).TotalMinutes < 4) return;
+                if (_ctrlDown || _winDown || _winSynthDown || _wheelTriggered) return;
+                if (PhysDown(Native.VK_LCONTROL) || PhysDown(Native.VK_RCONTROL)
+                    || PhysDown(Native.VK_LWIN) || PhysDown(Native.VK_RWIN)) return;
+                _lastHookRefreshUtc = DateTime.UtcNow;
+                if (_hookId != IntPtr.Zero)
+                {
+                    Native.UnhookWindowsHookEx(_hookId);
+                    _hookId = IntPtr.Zero;
+                }
+                Install();
+                if (_hookId != IntPtr.Zero) FrostLog.Write("键盘钩子已定时刷新重装");
+            }
+            catch { }
         }
 
         private void Install()
@@ -143,6 +265,7 @@ namespace FrostBar
                 if ((flags0 & 0x12) != 0)
                     return Native.CallNextHookEx(_hookId, nCode, wParam, lParam);
 
+
                 // Bare Win-key tap opens the FrostBar Start menu instead of
                 // the native one. The real Win press is swallowed entirely
                 // (passing it through lets Windows pop its own menu on
@@ -159,6 +282,7 @@ namespace FrostBar
                         if (!_winDown)
                         {
                             _winDown = true;
+                            _winDownUtc = DateTime.UtcNow;
                             _winChordDirty = false;
                             _winSynthDown = false;
                             _winVk = (byte)vk0;
@@ -181,6 +305,7 @@ namespace FrostBar
                     {
                         _winChordDirty = true;
                         _winSynthDown = true;
+                        _winSynthDownUtc = DateTime.UtcNow;
                         Native.keybd_event(_winVk, 0, 0, UIntPtr.Zero);
                     }
                 }
@@ -236,6 +361,14 @@ namespace FrostBar
                     if (isCtrl)
                     {
                         bool wasDown = _ctrlDown;
+                        if (_ctrlAdopted)
+                        {
+                            // The poll timer rescued this press before the
+                            // hook event arrived; re-time it from the real
+                            // event so trigger latency matches stock.
+                            _ctrlAdopted = false;
+                            wasDown = false;
+                        }
                         if (isRightCtrl) _rightCtrlDown = true;
                         else _leftCtrlDown = true;
 
@@ -310,6 +443,7 @@ namespace FrostBar
                         // the wheel while the other is still down.
                         if (!_ctrlDown)
                         {
+                            _ctrlAdopted = false;
                             double heldMs = (DateTime.UtcNow - _ctrlDownTime).TotalMilliseconds;
                             bool wasCleanTap = (!_chordDirty && !_wheelTriggered && heldMs < 280);
                             if (wasCleanTap) _lastCleanCtrlTapTime = DateTime.UtcNow;
