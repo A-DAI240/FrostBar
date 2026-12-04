@@ -1994,6 +1994,8 @@ namespace FrostBar
                 _clockTime.Text = DateTime.Now.ToString("HH:mm");
                 _clockDate.Text = DateTime.Now.ToString("M/d");
                 _slowTickCount++;
+                if (_slowTickCount % 300 == 0 && _ctrlMonitor != null)
+                    _ctrlMonitor.RefreshHookIfIdle();
                 if (_slowTickCount % 2 == 0)
                     RefreshSystemStatus();
                 if (_orbWindow != null && _orbWindow.IsVisible)
@@ -3328,6 +3330,7 @@ namespace FrostBar
 
             UpdateFullscreenMode(false);
             UpdateCtrlSuppression();
+            if (_ctrlMonitor != null) _ctrlMonitor.ResyncKeyState();
             if (_fullscreenHidden) return;
 
             if (_userHidden || _cfg.OrbMode) return;
