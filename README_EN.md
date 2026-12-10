@@ -5,8 +5,8 @@
 <h1 align="center">❄️ FrostBar</h1>
 
 <p align="center">
-  Ultra-lightweight, zero-dependency frosted-glass floating taskbar, resizable multi-shape orb & Ctrl radial wheel for Windows 10.<br/>
-  <b>~400 KB Single Native Binary · ~8–18 MB RAM · Pure C# / WPF · Zero Electron Bloat</b>
+  Ultra-lightweight, zero-dependency Liquid-Glass floating taskbar, Desktop Zones, DWM Live Alt+Tab switcher & desktop widgets for Windows 10 / 11.<br/>
+  <b>~680 KB Single Native Binary · ~10–20 MB RAM · Pure C# / WPF · Zero Electron Bloat</b>
 </p>
 
 <p align="center">
@@ -14,9 +14,9 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Platform-Windows%2010%20(x64)-0078D6?style=flat-square" alt="Platform" />
+  <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20(x64)-0078D6?style=flat-square" alt="Platform" />
   <img src="https://img.shields.io/badge/.NET%20Framework-4.0%20%2F%204.8%20(Built--in)-512BD4?style=flat-square" alt="Runtime" />
-  <img src="https://img.shields.io/badge/Idle%20RAM-~8--18%20MB-2EA043?style=flat-square" alt="RAM" />
+  <img src="https://img.shields.io/badge/Idle%20RAM-~10--20%20MB-2EA043?style=flat-square" alt="RAM" />
   <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="License" />
 </p>
 
@@ -34,68 +34,52 @@
 
 ## 💡 Why FrostBar? (Core Advantages)
 
-Most modern Windows dock/beautification apps run on Electron or WebView2, consuming **250–600+ MB of RAM** just to sit idle and often suffering from Win10 DWM Acrylic square-corner artifacts. **FrostBar is written 100% natively in pure C# / WPF + Win32 APIs:**
+Most modern Windows dock/beautification apps run on Electron or WebView2, consuming **250–600+ MB of RAM** just to sit idle. **FrostBar is written 100% natively in pure C# / WPF + Win32 / DWM APIs:**
 
 | Comparison | ❄️ FrostBar | Typical Electron / WebView Docks |
 | :--- | :--- | :--- |
-| **Idle Memory Usage** | **~8–18 MB** (lazy-loaded popups + automatic working-set trim) | 250–600+ MB |
-| **Executable Size** | **~400 KB** (single native binary with embedded 7-size HD icon) | 100–350 MB |
-| **Dependencies** | **Zero external dependencies · Portable** (uses built-in Win10 .NET 4.x) | Heavy installers & bundled runtimes |
-| **Frame Rate & GPU** | **Zero live blur shader cost** (pre-blurred optical backdrop, 144Hz smooth) | High GPU/CPU overhead during gaming |
-| **Win10 Rounded Corners** | **True per-pixel anti-aliased rounding** (`0–28px`, zero outer box) | Frequent DWM square-corner bleed |
-| **Safety & Transparency** | Restores the native taskbar on normal exit, includes an emergency restore script, and can be built from source with `build.bat` | Closed binaries or invasive hooks |
+| **Idle Memory Usage** | **~10–20 MB** (lazy popups + auto working-set trim + 0 GDI leaks) | 250–600+ MB |
+| **Executable Size** | **~680 KB** (single native binary with embedded HD icon & DPI manifest) | 100–350 MB |
+| **Dependencies** | **Zero external dependencies · Portable** (built-in .NET Framework 4.x) | Heavy installers & bundled runtimes |
+| **Frame Rate & GPU** | **Pure-GPU fast path + pre-blurred optical backdrop**, 144Hz smooth | High GPU/CPU overhead during gaming |
+| **Win10 / Win11 Polish** | **True per-pixel rounded glass** + Win11 hardware rounded corners & HiDPI scaling | Frequent DWM artifacts or HiDPI drift |
+| **Safety & Transparency** | Restores native taskbar & desktop zone files on exit + emergency restore script | Closed binaries or invasive hooks |
 
 ---
 
 ## 🚀 Key Features
 
-### 1. True Rounded Optical Frosted Glass
-- Crisp per-pixel rounded transparency (`0–28px` radius) with **zero outer square artifact** on Windows 10.
-- Pre-computed 4-pass Gaussian blurred wallpaper refraction (0 real-time blur shader cost), cursor-following specular spotlight, and honest `0%–95%` opacity control.
-- 5 built-in optical presets: **Obsidian / Ice Crystal / Porcelain Light / Aurora Midnight / Smoked**.
+### 1. Desktop Liquid-Glass Zones (Desktop Organizer Shelves) ✨ NEW
+- **Drag-to-Create Anywhere on Desktop**: Hold left-click on empty desktop space to draw a new Liquid-Glass organizer zone with custom naming, collapsing, and resizing.
+- **Real File Organization**: Dropping files/shortcuts into a zone moves them cleanly off the desktop (no duplicates), supports cross-zone dragging, drag-back to desktop, and pinning directly to FrostBar.
+- **Smart Dashed Alignment Guides + 4px Magnetic Docking + Anti-Overlap**: Dragging or resizing zones displays crisp cyan/white dashed alignment guides, snaps cleanly edge-to-edge with a `4px` magnetic seam, and strictly prevents overlapping.
+- **Desktop Shell Layer + One-Click Hide Button**: Lives cleanly on the desktop shell (never covers apps, never vanishes on `Win+D` / Show Desktop). Dedicated **One-Click Hide/Restore Zones** button right next to the Hide Desktop Icons button hides all glass zones visually without moving your organized files.
+- **Safe Exit Restore & Startup Auto-Repack**: Exiting FrostBar safely returns all zoned files back to the desktop while preserving layout, and automatically repacks them back on next launch (with emergency fallback in `恢复原生任务栏.bat`).
 
-### 2. Auto Horizontal / Vertical Edge Snap & 144fps Scroll
-- **Magnetic Orientation Switch**: Drag the left `⋮` grip near the Left/Right screen edge to snap seamlessly into a sleek **Vertical Dock**, or back to Top/Bottom for **Horizontal Mode** (with live edge-snap preview hints).
-- **Direct Edge Drag-Resize**: Hover any edge of the bar to resize length or thickness directly — all icons (apps, IME, Wi-Fi, volume, clock) scale harmoniously inside the glass pill.
-- **Overflow Wheel Scrolling**: When 10+ apps are open, smoothly scroll through all icons via mouse wheel (with clean `▲`/`▼` cues), and active windows auto-scroll into view on focus switch.
-- **4-Way Smart Popups**: Desktop Drawer, System Tray, Control Center, Window Previews, and Settings automatically anchor inward from Top, Bottom, Left, or Right.
-- **Fullscreen/Game Auto-Hide**: When a game or video goes fullscreen, the bar, orb, and cat hide automatically and the Ctrl wheel pauses; everything returns when you exit fullscreen.
-- **Frosted Start Menu**: Press the **Windows key** or click Start to open a frosted Start menu in the native Win10 layout (left icon rail, all apps grouped by letter, recently added, tiles, search); Win+E/D/L combos still work, and you can switch back in Settings. Hiding the native taskbar and the frosted Start menu are on by default. **Ctrl+wheel** resizes icons in the desktop drawer, and over the bar it resizes the bar itself.
+### 2. Liquid-Glass Alt+Tab Switcher (Native DWM GPU Live Stage) ✨ NEW
+- **Left Slanted ClearType List + Right Native-DPI Live Stage**: Compact unified floating Liquid-Glass hub with `-8.5°` left-slanted HiDPI cards on the left (1 column for 1–9 windows, 2 columns for 10–18) and a **1:1 native-DPI 60/144Hz live GPU stream** (`DwmRegisterThumbnail`) on the right.
+- **Live Previews Even After Show Desktop / Minimize**: Continues displaying crisp preserved DWM GPU surfaces for minimized and Show-Desktop windows, restoring on click or `Alt` release.
+- **Resolution-Adaptive & Ultra-Fluid (`< 0.6ms/switch`)**: Automatically scales across 720p / 1080p / 2K / 4K and 125%–200% DPI; uses cached static shadows, diff-only frozen animations, and 20ms coalesced DWM switching.
+- **Power Shortcuts**: `1–9` instant jump, hover-to-preview, **Middle-Click / `Delete` / `W` to close windows**, minimize/close header controls, and **`Ctrl + Alt + Tab` sticky browse mode**.
 
-### 3. 4-Shape Resizable Floating Orb & Ctrl Radial Wheel
-- **One-Click Floating Orb (`◎`)**: Collapse the entire bar into a tiny translucent status pill showing Time, IME, Wi-Fi, Volume (wheel-scrollable), **1-Click Show Desktop**, and a live **`⊞ N` All-Apps Switcher** button. Double-click anytime to restore the full bar.
-- **4 Selectable Shapes & Free Drag-Resize**: Switch between **Circle Orb**, **Rounded Square Card**, **Horizontal Pill**, and **Vertical Pill**; drag any edge/corner to scale smoothly between **70%–165%** with magnetic edge snapping.
-- **Zero-Conflict Ctrl Radial Wheel**:
-  - Hold bare `Ctrl` for `380ms` (or switch to **Double-Tap & Hold `Ctrl`** in Settings) to bloom a frosted radial wheel right around your cursor. Flick toward any slot and release `Ctrl` to switch instantly.
-  - Pressing `Ctrl+C / V / S / Z` or `Ctrl+Click` silently cancels — **zero interference** with normal shortcuts.
-  - **Scroll Wheel Pagination**: When you have more than 5 open apps, scroll the mouse wheel (or press `Tab`/`Space`) while holding `Ctrl` to flip pages smoothly without zooming the window underneath.
+### 3. Weather & Pomodoro Desktop Widgets + Audio Visualizer ✨ NEW
+- **Docked by Default, Drag Out to Desktop, Magnetically Dock Back**: Built into the Dock's right utility bar; drag onto the desktop for floating Liquid-Glass cards (multi-city live Open-Meteo weather + vector art, Pomodoro Focus/Short/Long break ring), or drag back onto the Dock to snap right back in.
+- **Resizable & Unified Snap Alignment**: Both desktop cards feature a bottom-right resize handle with crisp vector `Viewbox` scaling and share the same dashed alignment guides, `4px` magnetic seam docking, and anti-overlap engine with Desktop Zones.
 
-### 4. Complete Windows 10 Taskbar Replacement
-- **Background System Tray (`⌃`)**: Reads live Win10 notification & overflow tray apps (WeChat, QQ, VPN/proxy clients, Steam, etc.) — left-click restores the window, right-click opens the app's native tray menu.
-- **Live Multi-Window Hover Preview**: Hover or click multi-window apps for real-time thumbnail cards with per-window close buttons.
-- **Desktop Folder Drawer + Safe One-Click Auto-Organize**: Browse `Desktop / Downloads / Documents` including subfolders directly inside the frosted drawer, or categorize loose files into folders with 1-click **`↩ Undo`** safety.
-- **Quick Control Center & Native Taskbar Guard**: Built-in nearby Wi-Fi switcher, Core Audio master volume with feedback chime, live IME toggle, and persistent native Win10 taskbar hiding (auto-restores cleanly on exit, plus emergency `恢复原生任务栏.bat`).
+### 4. True Rounded Optical Glass Taskbar, Frosted Start Menu & 4-Shape Orb
+- **True Per-Pixel Rounded Glass**: `0–28px` radius with zero square artifacts, 5 optical themes (**Obsidian / Ice Crystal / Porcelain Light / Aurora Midnight / Smoked**), cursor-following specular spotlight, and `<1ms` live color/opacity sliders.
+- **Two-Section Dock & Quick Tools**: Clean divider between Pinned and Running apps, broken-pin one-click cleanup, right-click **Task Manager**, magnetic Horizontal/Vertical edge snap, 144fps overflow wheel scroll, and **Frosted Start Menu**.
+- **4-Shape Resizable Orb & Ctrl Radial Wheel**: Circle / Square / Horizontal / Vertical pill orb (`70%–165%`), zero-conflict Hold or Double-Tap `Ctrl` radial wheel (compatible with ToDesk/remote desktop injected keys) with scroll pagination, Desktop Drawer with 1-click Auto-Organize + Undo, System Tray, Control Center, and Fullscreen Game Auto-Hide.
 
 ### 5. Studio-Lit 3D Blind-Box Chibi Cat Pet 🐱
-- Perched right on top of the frosted glass rim with 100% click-through empty sky space, grounded dynamic contact shadow, and bouncy squash-and-stretch physics.
-- **3 Selectable 3D Figurine Breeds**: **Cream-Orange Tabby (16 expressive poses)**, **Sapphire-Eye Ragdoll**, and **Golden-Eye Black Kitty** — plus 2D hand-drawn & custom GIF support (`Pets\Custom\`).
-- **16 Cute Forms**: Walking, sitting, napping, yarn-ball pouncing, big stretch, face-grooming, belly-up toe-beans roll, friendly wave, cat loaf, hugging a plush fish, surprised O-mouth, and peeking out of a cardboard box!
+- **3 Built-in 3D Breeds** (**Cream-Orange Tabby with 16 poses**, **Sapphire-Eye Ragdoll**, **Golden-Eye Black Kitty**) + 2D hand-drawn & custom GIFs (`Pets\Custom\`), 100% click-through empty sky space.
 
 ---
 
-## 📦 Quick Start
+## 📦 Quick Start & Build from Source
 
-1. Download the latest portable ZIP from **[Releases](../../releases)**.
-2. Extract anywhere (e.g., `D:\FrostBar`) and double-click `FrostBar.exe` — completely portable, zero installation required.
-3. Optional: Enable **Auto-Start** and **Hide Native Win10 Taskbar** in `Settings → Interaction`.
-
-> **SmartScreen Note**: FrostBar is an unsigned open-source hobby project. If Windows SmartScreen warns on first run, click **More info → Run anyway**, or compile it yourself from source using `build.bat`.
-
----
-
-## 🛠️ Build from Source (Zero External Dependencies)
-
-No Visual Studio or .NET SDK needed — compiles natively with Windows 10's built-in `.NET Framework 4.x` `csc.exe`:
+1. Download the latest portable ZIP from **[Releases](../../releases)**, extract (keeping the `Pets` folder), and run `FrostBar.exe`.
+2. Or build natively on any Windows 10 / 11 PC with zero external dependencies or Visual Studio:
 
 ```bat
 git clone https://github.com/A-DAI240/FrostBar.git
@@ -103,19 +87,9 @@ cd FrostBar
 build.bat
 ```
 
-The build produces `FrostBar.exe` in the repository root. Pet artwork lives in `Pets/` and must be included alongside the executable in portable packages.
-
----
-
-## 🗺️ Roadmap
-
-- [ ] Multi-monitor per-screen dock selection
-- [ ] English / Chinese UI language toggle inside Settings
-- [ ] Windows 11 native tray bridge support
-- [ ] Custom keyboard shortcut binding for Radial Wheel
-
----
+## ⚠️ Compatibility & Safety
+- **Supported OS**: Windows 10 (64-bit, 1903+) & **Windows 11 (22H2 / 23H2 / 24H2)** with embedded `FrostBar.manifest` (`asInvoker` + `dpiAware`), dual-path Win11/Admin file drag-drop, native Win11 rounded corners on live previews, and Win11 system ghost-window filtering.
+- **Emergency Restore**: Double-click `恢复原生任务栏.bat` anytime to restore both the native Windows taskbar and any Desktop Zone files.
 
 ## 📄 License
-
 Released under the [MIT License](LICENSE). Contributions, Issues, and Stars are warmly welcome!
