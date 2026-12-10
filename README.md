@@ -27,8 +27,12 @@
 | 磨砂开始菜单 | 桌面抽屉 |
 | :---: | :---: |
 | ![磨砂开始菜单](docs/screenshots/start-menu.jpg) | ![桌面抽屉](docs/screenshots/desktop-drawer.jpg) |
+| **液态玻璃分区收纳** | **液态玻璃窗口切换器** |
+| ![液态玻璃分区收纳](docs/screenshots/desktop-zones.jpg) | ![液态玻璃窗口切换器](docs/screenshots/window-switcher.jpg) |
 | **Ctrl 径向轮盘** | **悬浮球** |
 | ![Ctrl 径向轮盘](docs/screenshots/radial-wheel.jpg) | ![悬浮球](docs/screenshots/floating-orb.jpg) |
+| **设置** |  |
+| ![设置](docs/screenshots/settings.jpg) |  |
 
 ---
 

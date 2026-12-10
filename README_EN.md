@@ -27,8 +27,12 @@
 | Frosted Start menu | Desktop drawer |
 | :---: | :---: |
 | ![Frosted Start menu](docs/screenshots/start-menu.jpg) | ![Desktop drawer](docs/screenshots/desktop-drawer.jpg) |
+| **Liquid-glass desktop zones** | **Liquid-glass window switcher** |
+| ![Liquid-glass desktop zones](docs/screenshots/desktop-zones.jpg) | ![Liquid-glass window switcher](docs/screenshots/window-switcher.jpg) |
 | **Ctrl radial wheel** | **Floating orb** |
 | ![Ctrl radial wheel](docs/screenshots/radial-wheel.jpg) | ![Floating orb](docs/screenshots/floating-orb.jpg) |
+| **Settings** |  |
+| ![Settings](docs/screenshots/settings.jpg) |  |
 
 ---
 
