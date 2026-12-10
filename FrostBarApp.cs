@@ -9,6 +9,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
 using System.Windows.Shapes;
 using System.Windows.Threading;
@@ -36,17 +37,26 @@ namespace FrostBar
         public int CycleIndex;
 
         public Grid Root;
+        public TranslateTransform Shift;
         public Border HoverBg;
         public Image IconImage;
         public ScaleTransform IconScale;
         public TranslateTransform IconLift;
+        public RotateTransform IconTilt;
+        public Image ReflectionImage;
+        public TranslateTransform ReflectionOffset;
         public Border Indicator;
         public Border MultiBadge;
         public TextBlock MultiBadgeText;
 
         public double CurrentScale;
         public double CurrentLift;
+        public double CurrentTilt;
+        public double CurrentSpread;
+        public double ScaleVel;
+        public double LiftVel;
         public double CurrentHoverAlpha;
+        public bool IsRestSettled = true;
 
         public DockItemView()
         {
@@ -70,8 +80,19 @@ namespace FrostBar
 
     public class FloatingTip : Window
     {
+        private static readonly Brush LightBg = Freeze(new SolidColorBrush(Color.FromArgb(244, 248, 250, 254)));
+        private static readonly Brush DarkBg = Freeze(new SolidColorBrush(Color.FromArgb(242, 24, 26, 32)));
+        private static readonly Brush LightBorder = Freeze(new SolidColorBrush(Color.FromArgb(45, 0, 0, 0)));
+        private static readonly Brush DarkBorder = Freeze(new SolidColorBrush(Color.FromArgb(58, 255, 255, 255)));
+        private static readonly Brush LightFg = Freeze(new SolidColorBrush(Color.FromArgb(240, 24, 28, 34)));
+        private static readonly Brush DarkFg = Freeze(new SolidColorBrush(Color.FromArgb(246, 244, 247, 252)));
+
+        private static Brush Freeze(SolidColorBrush b) { b.Freeze(); return b; }
+
         private Border _border;
         private TextBlock _text;
+        private ScaleTransform _growScale;
+        public bool IslandEnabled = true;
 
         public FloatingTip()
         {
@@ -86,19 +107,25 @@ namespace FrostBar
             IsHitTestVisible = false;
             FontFamily = new FontFamily("Microsoft YaHei UI, Segoe UI");
 
+            _growScale = new ScaleTransform(1.0, 1.0);
+            DropShadowEffect shadow = new DropShadowEffect
+            {
+                BlurRadius = 12,
+                ShadowDepth = 2,
+                Opacity = 0.36,
+                Color = Colors.Black
+            };
+            shadow.Freeze();
+
             _border = new Border
             {
-                CornerRadius = new CornerRadius(9),
+                CornerRadius = new CornerRadius(10),
                 Padding = new Thickness(10, 5, 10, 5),
                 BorderThickness = new Thickness(1),
                 Margin = new Thickness(8),
-                Effect = new DropShadowEffect
-                {
-                    BlurRadius = 12,
-                    ShadowDepth = 2,
-                    Opacity = 0.38,
-                    Color = Colors.Black
-                }
+                RenderTransformOrigin = new Point(0.5, 1.0),
+                RenderTransform = _growScale,
+                Effect = shadow
             };
 
             _text = new TextBlock
@@ -114,25 +141,21 @@ namespace FrostBar
             {
                 IntPtr h = new WindowInteropHelper(this).Handle;
                 int ex = Native.GetWindowLong(h, Native.GWL_EXSTYLE);
-                Native.SetWindowLong(h, Native.GWL_EXSTYLE, ex | Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE);
+                Native.SetWindowLong(h, Native.GWL_EXSTYLE,
+                    ex | Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE | Native.WS_EX_TRANSPARENT);
             };
         }
 
         public void ShowAt(string text, PopupAnchor anchor, bool isLight)
         {
             if (string.IsNullOrEmpty(text)) { Hide(); return; }
+            bool wasVisible = IsVisible;
             _text.Text = text;
-            _border.Background = isLight
-                ? new SolidColorBrush(Color.FromArgb(244, 248, 250, 254))
-                : new SolidColorBrush(Color.FromArgb(240, 24, 26, 32));
-            _border.BorderBrush = isLight
-                ? new SolidColorBrush(Color.FromArgb(45, 0, 0, 0))
-                : new SolidColorBrush(Color.FromArgb(55, 255, 255, 255));
-            _text.Foreground = isLight
-                ? new SolidColorBrush(Color.FromArgb(240, 24, 28, 34))
-                : new SolidColorBrush(Color.FromArgb(246, 244, 247, 252));
+            _border.Background = isLight ? LightBg : DarkBg;
+            _border.BorderBrush = isLight ? LightBorder : DarkBorder;
+            _text.Foreground = isLight ? LightFg : DarkFg;
 
-            if (!IsVisible) Show();
+            if (!wasVisible) Show();
             UpdateLayout();
 
             double scrW = SystemParameters.PrimaryScreenWidth;
@@ -157,6 +180,212 @@ namespace FrostBar
                     ? Math.Min(scrH - ActualHeight - 4, anchor.BarVisualBottom - 2)
                     : Math.Max(4, anchor.BarVisualTop - ActualHeight + 2);
             }
+
+            if (!wasVisible)
+            {
+                if (IslandEnabled)
+                {
+                    if (anchor.Edge == DockEdge.Left) _border.RenderTransformOrigin = new Point(0.0, 0.5);
+                    else if (anchor.Edge == DockEdge.Right) _border.RenderTransformOrigin = new Point(1.0, 0.5);
+                    else if (anchor.Edge == DockEdge.Top) _border.RenderTransformOrigin = new Point(0.5, 0.0);
+                    else _border.RenderTransformOrigin = new Point(0.5, 1.0);
+
+                    BackEase ease = new BackEase { Amplitude = 0.28, EasingMode = EasingMode.EaseOut };
+                    TimeSpan dur = TimeSpan.FromMilliseconds(185);
+                    _growScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.74, 1.0, dur) { EasingFunction = ease });
+                    _growScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.74, 1.0, dur) { EasingFunction = ease });
+                    BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(135)));
+                }
+                else
+                {
+                    _growScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+                    _growScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+                    _growScale.ScaleX = 1.0;
+                    _growScale.ScaleY = 1.0;
+                    BeginAnimation(UIElement.OpacityProperty, null);
+                    Opacity = 1.0;
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Reusable topmost click-through overlay window for unclipped DockWave
+    /// multi-icon magnification and true drag-to-reorder icon following.
+    /// Uses a single shared frozen DropShadowEffect and dirty-checked bounds
+    /// updates to keep DWM/GPU overhead minimal even at 144Hz.
+    /// </summary>
+    public class HoverIconOverlay : Window
+    {
+        public static readonly DropShadowEffect SharedShadow = CreateSharedShadow();
+        private static DropShadowEffect CreateSharedShadow()
+        {
+            DropShadowEffect fx = new DropShadowEffect
+            {
+                BlurRadius = 8,
+                ShadowDepth = 2.0,
+                Opacity = 0.34,
+                Color = Colors.Black
+            };
+            fx.Freeze();
+            return fx;
+        }
+
+        private readonly Canvas _canvas;
+        private readonly List<Image> _imgs = new List<Image>();
+        private readonly List<ScaleTransform> _scales = new List<ScaleTransform>();
+        private readonly List<TranslateTransform> _lifts = new List<TranslateTransform>();
+        private readonly List<RotateTransform> _tilts = new List<RotateTransform>();
+        private readonly List<double> _slotBaseX = new List<double>();
+        private readonly List<double> _slotBaseY = new List<double>();
+        private readonly List<double> _slotSize = new List<double>();
+        private readonly List<Point> _slotOrigin = new List<Point>();
+
+        private double _lastL = double.NaN;
+        private double _lastT = double.NaN;
+        private double _lastW = double.NaN;
+        private double _lastH = double.NaN;
+
+        public HoverIconOverlay()
+        {
+            WindowStyle = WindowStyle.None;
+            ResizeMode = ResizeMode.NoResize;
+            ShowInTaskbar = false;
+            ShowActivated = false;
+            Topmost = true;
+            AllowsTransparency = true;
+            Background = Brushes.Transparent;
+            IsHitTestVisible = false;
+            FontFamily = new FontFamily("Microsoft YaHei UI, Segoe UI");
+
+            _canvas = new Canvas { Background = Brushes.Transparent, IsHitTestVisible = false };
+            Content = _canvas;
+
+            SourceInitialized += delegate
+            {
+                IntPtr h = new WindowInteropHelper(this).Handle;
+                int ex = Native.GetWindowLong(h, Native.GWL_EXSTYLE);
+                Native.SetWindowLong(h, Native.GWL_EXSTYLE,
+                    ex | Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE | Native.WS_EX_TRANSPARENT);
+            };
+        }
+
+        public void UpdateBounds(double left, double top, double width, double height)
+        {
+            if (width <= 0 || height <= 0) return;
+            if (double.IsNaN(_lastL) || Math.Abs(left - _lastL) > 0.5) { Left = left; _lastL = left; }
+            if (double.IsNaN(_lastT) || Math.Abs(top - _lastT) > 0.5) { Top = top; _lastT = top; }
+            if (double.IsNaN(_lastW) || Math.Abs(width - _lastW) > 0.5) { Width = width; _lastW = width; }
+            if (double.IsNaN(_lastH) || Math.Abs(height - _lastH) > 0.5) { Height = height; _lastH = height; }
+        }
+
+        public Image GetSlot(int index, out ScaleTransform scale, out TranslateTransform lift)
+        {
+            RotateTransform unusedTilt;
+            return GetSlot(index, out scale, out lift, out unusedTilt);
+        }
+
+        public Image GetSlot(int index, out ScaleTransform scale, out TranslateTransform lift, out RotateTransform tilt)
+        {
+            while (_imgs.Count <= index)
+            {
+                ScaleTransform sc = new ScaleTransform(1.0, 1.0);
+                RotateTransform rt = new RotateTransform(0.0);
+                TranslateTransform tr = new TranslateTransform(0.0, 0.0);
+                TransformGroup tg = new TransformGroup();
+                tg.Children.Add(sc);
+                tg.Children.Add(rt);
+                tg.Children.Add(tr);
+                Image img = new Image
+                {
+                    Visibility = Visibility.Collapsed,
+                    RenderTransformOrigin = new Point(0.5, 0.7),
+                    RenderTransform = tg,
+                    IsHitTestVisible = false
+                };
+                RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+                _canvas.Children.Add(img);
+                _imgs.Add(img);
+                _scales.Add(sc);
+                _lifts.Add(tr);
+                _tilts.Add(rt);
+                _slotBaseX.Add(double.NaN);
+                _slotBaseY.Add(double.NaN);
+                _slotSize.Add(double.NaN);
+                _slotOrigin.Add(new Point(double.NaN, double.NaN));
+            }
+            scale = _scales[index];
+            lift = _lifts[index];
+            tilt = _tilts[index];
+            return _imgs[index];
+        }
+
+        public void UpdateSlotFast(int index, ImageSource src, double size, Point origin, double baseX, double baseY, double scaleVal, double tiltVal, double liftX, double liftY)
+        {
+            ScaleTransform sc;
+            TranslateTransform lift;
+            RotateTransform tilt;
+            Image img = GetSlot(index, out sc, out lift, out tilt);
+
+            if (!object.ReferenceEquals(img.Source, src)) img.Source = src;
+            if (_slotSize[index] != size)
+            {
+                img.Width = size;
+                img.Height = size;
+                _slotSize[index] = size;
+            }
+            if (_slotOrigin[index] != origin)
+            {
+                img.RenderTransformOrigin = origin;
+                _slotOrigin[index] = origin;
+            }
+            // Only touch Canvas.Left/Top when base slot position changes -> ZERO Arrange layout pass per hover frame!
+            if (double.IsNaN(_slotBaseX[index]) || Math.Abs(_slotBaseX[index] - baseX) > 0.25)
+            {
+                Canvas.SetLeft(img, baseX);
+                _slotBaseX[index] = baseX;
+            }
+            if (double.IsNaN(_slotBaseY[index]) || Math.Abs(_slotBaseY[index] - baseY) > 0.25)
+            {
+                Canvas.SetTop(img, baseY);
+                _slotBaseY[index] = baseY;
+            }
+
+            sc.ScaleX = scaleVal;
+            sc.ScaleY = scaleVal;
+            tilt.Angle = tiltVal;
+            lift.X = liftX;
+            lift.Y = liftY;
+            if (img.Visibility != Visibility.Visible) img.Visibility = Visibility.Visible;
+        }
+
+        public void HideSlot(int index)
+        {
+            if (index >= 0 && index < _imgs.Count && _imgs[index].Visibility != Visibility.Collapsed)
+                _imgs[index].Visibility = Visibility.Collapsed;
+        }
+
+        public void HideUnusedSlotsFrom(int startIndex)
+        {
+            for (int i = Math.Max(0, startIndex); i < _imgs.Count; i++)
+                if (_imgs[i].Visibility != Visibility.Collapsed) _imgs[i].Visibility = Visibility.Collapsed;
+        }
+
+        public void TrimSlots(int maxKeep)
+        {
+            while (_imgs.Count > maxKeep)
+            {
+                int last = _imgs.Count - 1;
+                _canvas.Children.Remove(_imgs[last]);
+                _imgs.RemoveAt(last);
+                _scales.RemoveAt(last);
+                _lifts.RemoveAt(last);
+                _tilts.RemoveAt(last);
+                _slotBaseX.RemoveAt(last);
+                _slotBaseY.RemoveAt(last);
+                _slotSize.RemoveAt(last);
+                _slotOrigin.RemoveAt(last);
+            }
         }
     }
 
@@ -173,7 +402,12 @@ namespace FrostBar
         private StartMenuPopup _startMenuPopup;
         private FloatingOrbWindow _orbWindow;
         private RadialWheelPopup _radialWheel;
+        private GlassAltTabWindow _glassAltTab;
         private GlobalCtrlMonitor _ctrlMonitor;
+        private MusicVisualizerWindow _musicViz;
+        private WeatherWidgetWindow _weatherWidget;
+        private PomodoroWidgetWindow _pomodoroWidget;
+        private DesktopZoneManager _zoneManager;
         private FloatingTip _tip;
         private WinForms.NotifyIcon _trayIcon;
 
@@ -181,6 +415,7 @@ namespace FrostBar
         private Grid _windowGrid;
         private BarCatPet _catPet;
         private FrostedGlassHost _glass;
+        private ScaleTransform _glassScale;
         private Grid _contentRow;
         private StackPanel _leftZone;
         private StackPanel _rightZone;
@@ -195,6 +430,10 @@ namespace FrostBar
         private Grid _appsHost;
         private ScrollViewer _appsScroll;
         private StackPanel _appsPanel;
+        private Border _pinnedRunDivider;
+        private const double PinnedRunDivThick = 2.0;
+        private const double PinnedRunDivMargin = 7.0;
+        private const double PinnedRunDivSpan = PinnedRunDivThick + PinnedRunDivMargin * 2.0;
         private Border _scrollPrevCue;
         private Border _scrollNextCue;
         private TextBlock _scrollPrevGlyph;
@@ -213,6 +452,13 @@ namespace FrostBar
         private ScaleTransform _cleanDeskIconScale;
         private Border _cleanDeskDot;
         private Canvas _cleanDeskIcon;
+
+        private Grid _zonesToggleBtn;
+        private Border _zonesToggleHoverBg;
+        private ScaleTransform _zonesToggleScale;
+        private ScaleTransform _zonesToggleIconScale;
+        private Border _zonesToggleDot;
+        private Canvas _zonesToggleIcon;
 
         private Grid _thisPcBtn;
         private Border _thisPcHoverBg;
@@ -256,6 +502,18 @@ namespace FrostBar
         private TextBlock _clockTime;
         private TextBlock _clockDate;
 
+        private Grid _weatherDockBtn;
+        private Border _weatherDockHoverBg;
+        private StackPanel _weatherDockStack;
+        private TextBlock _weatherDockTemp;
+        private TextBlock _weatherDockCond;
+
+        private Grid _pomoDockBtn;
+        private Border _pomoDockHoverBg;
+        private StackPanel _pomoDockStack;
+        private TextBlock _pomoDockTime;
+        private TextBlock _pomoDockPhase;
+
         private Grid _orbBtn;
         private Border _orbHoverBg;
         private Canvas _orbBtnIcon;
@@ -276,17 +534,66 @@ namespace FrostBar
 
         private bool _pointerInBar = false;
         private double _pointerPosInApps = -9999;
+        private double _prevPointerPosInApps = -9999;
+        private double _pointerVelApps = 0.0;
         private int _hoveredAppIndex = -1;
         private string _lastTipKey = null;
 
+        // Smooth inertial liquid-glass spotlight glide across icons
+        private double _spotTargetX = 0.5;
+        private double _spotTargetY = 0.5;
+        private double _spotTargetAlpha = 0.0;
+        private double _spotCurX = 0.5;
+        private double _spotCurY = 0.5;
+        private double _spotCurAlpha = 0.0;
+
         private double _hideProgress = 0.0;
         private double _targetHideProgress = 0.0;
+        private double _hideVel = 0.0;
         private bool _userHidden = false;
         private bool _fullscreenHidden = false;
         private DateTime _nextFullscreenCheckUtc = DateTime.MinValue;
         private DateTime _lastMouseSeen = DateTime.Now;
+        private bool _awaitingBarArrival = false;
+        private DateTime _edgeRevealGraceUntilUtc = DateTime.MinValue;
         private double _lastAppliedPosDip = double.NaN;
         private bool _appliedVerticalLayout = false;
+
+        // Pure-GPU Dynamic Island spring physics (zero Window.Width/Height thrashing, zero SizeChanged loops!)
+        private bool _islandSpringActive = false;
+        private double _islandScaleX = 1.0;
+        private double _islandScaleY = 1.0;
+        private double _islandVelX = 0.0;
+        private double _islandVelY = 0.0;
+
+        // Topmost click-through overlays (DockWave magnification & true drag-to-reorder)
+        private HoverIconOverlay _hoverOverlay;
+        private bool _hoverOverlayVisible = false;
+        private HoverIconOverlay _dragOverlay;
+        private bool _dragOverlayVisible = false;
+        private Image _dragOverlayImg;
+        private ScaleTransform _dragOverlayScale;
+        private DockItemView _draggingItem;
+        private bool _dragEnding = false;
+        private bool _itemMenuOpen = false;
+        private int _openBarContextMenus = 0;
+        private DispatcherTimer _dragEscTimer;
+        private Action _dragCancelAction;
+        private Action<MouseEventArgs> _activeDockDragMove;
+        private Action<MouseButtonEventArgs> _activeDockDragUp;
+        private Action _activeDockDragLost;
+
+        // Coalesced WinEvent dispatch guards (prevents PostMessage queue flooding!)
+        private int _pendingFgCheck = 0;
+        private int _pendingWinRefresh = 0;
+
+        private static readonly DropShadowEffect SharedDockIconShadow = CreateSharedDockIconShadow();
+        private static DropShadowEffect CreateSharedDockIconShadow()
+        {
+            DropShadowEffect fx = new DropShadowEffect { BlurRadius = 6, ShadowDepth = 1.5, Opacity = 0.34, Color = Colors.Black };
+            fx.Freeze();
+            return fx;
+        }
 
         // Free drag-to-move & direct edge-resize state
         private bool _isDraggingBar = false;
@@ -320,6 +627,13 @@ namespace FrostBar
         private static readonly Brush _indRimLight = CreateFrozenBrush(Color.FromArgb(35, 0, 0, 0));
         private static readonly Brush _hoverDark18 = CreateFrozenBrush(Color.FromArgb(46, 255, 255, 255));
         private static readonly Brush _hoverLight18 = CreateFrozenBrush(Color.FromArgb(46, 0, 0, 0));
+        private static readonly Brush _pomoFocusRunBr = CreateFrozenBrush(Color.FromRgb(255, 112, 98));
+        private static readonly Brush _pomoShortRunBr = CreateFrozenBrush(Color.FromRgb(26, 200, 145));
+        private static readonly Brush _pomoLongRunBr = CreateFrozenBrush(Color.FromRgb(92, 178, 255));
+        private static readonly Brush _barMainTextLight = CreateFrozenBrush(Color.FromArgb(242, 22, 26, 32));
+        private static readonly Brush _barMainTextDark = CreateFrozenBrush(Color.FromArgb(246, 245, 248, 254));
+        private int _lastClockMinute = -1;
+        private DateTime _nextNetRecyclePollUtc = DateTime.MinValue;
         private string _lastAutoScrolledActiveId = null;
 
         private static Brush CreateFrozenBrush(Color c)
@@ -360,7 +674,7 @@ namespace FrostBar
             // TRUE per-pixel transparency -> ZERO outer square box at ANY corner radius!
             AllowsTransparency = true;
             Background = Brushes.Transparent;
-            AllowDrop = true;
+            AllowDrop = !Native.IsElevatedOverDesktop();
             FontFamily = new FontFamily("Microsoft YaHei UI, Segoe UI");
             SizeToContent = SizeToContent.WidthAndHeight;
 
@@ -379,11 +693,19 @@ namespace FrostBar
             MouseLeave += OnBarMouseLeave;
             MouseLeftButtonDown += OnBarDragStart;
             MouseLeftButtonUp += OnBarDragEnd;
-            LostMouseCapture += delegate { _isDraggingBar = false; _resizeEdge = 0; Cursor = Cursors.Arrow; };
+            LostMouseCapture += delegate
+            {
+                bool wasMoving = _isDraggingBar || _resizeEdge != 0;
+                _isDraggingBar = false;
+                _resizeEdge = 0;
+                Cursor = Cursors.Arrow;
+                if (wasMoving) _glass.EndFastMove(Left, Top);
+            };
             MouseRightButtonUp += OnBarRightClick;
             PreviewMouseWheel += OnBarPreviewMouseWheel;
-            DragEnter += OnBarDragEnter;
-            Drop += OnBarDrop;
+            PreviewDragEnter += OnBarDragEnter;
+            PreviewDragOver += OnBarDragOver;
+            PreviewDrop += OnBarDrop;
 
             SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
             SystemEvents.UserPreferenceChanged += OnUserPrefChanged;
@@ -396,7 +718,12 @@ namespace FrostBar
             Content = _windowGrid;
 
             _glass = new FrostedGlassHost();
-            _glass.InnerPadding = new Thickness(10, 5, 10, 5);
+            _glass.UseLiquidLensMode = true;
+            _glass.EnableFastShadowCache();
+            _glass.InnerPadding = new Thickness(12, 4, 12, 4);
+            _glassScale = new ScaleTransform(1.0, 1.0);
+            _glass.RenderTransformOrigin = new Point(0.5, 0.5);
+            _glass.RenderTransform = _glassScale;
             _windowGrid.Children.Add(_glass);
 
             _catPet = new BarCatPet(_cfg, OnSettingsChanged);
@@ -485,11 +812,24 @@ namespace FrostBar
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 VerticalAlignment = VerticalAlignment.Stretch
             };
+            _appsHost.MouseMove += delegate (object s, MouseEventArgs e) { if (_activeDockDragMove != null) _activeDockDragMove(e); };
+            _appsHost.MouseLeftButtonUp += delegate (object s, MouseButtonEventArgs e) { if (_activeDockDragUp != null) _activeDockDragUp(e); };
+            _appsHost.LostMouseCapture += delegate { if (_activeDockDragLost != null) _activeDockDragLost(); };
             _appsPanel = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
                 VerticalAlignment = VerticalAlignment.Center,
                 HorizontalAlignment = HorizontalAlignment.Center
+            };
+            _pinnedRunDivider = new Border
+            {
+                Width = PinnedRunDivThick,
+                Height = 24,
+                CornerRadius = new CornerRadius(1.0),
+                Margin = new Thickness(PinnedRunDivMargin, 0, PinnedRunDivMargin, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                IsHitTestVisible = false,
+                Visibility = Visibility.Collapsed
             };
             _appsScroll = new ScrollViewer
             {
@@ -609,9 +949,102 @@ namespace FrostBar
             _cleanDeskBtn.MouseEnter += delegate
             {
                 bool hidden = !Native.AreDesktopIconsVisible();
-                ShowControlTip("cleandesk", hidden ? "点击恢复显示桌面图标" : "一键隐藏桌面图标（纯净桌面）", _cleanDeskBtn);
+                ShowControlTip("cleandesk", hidden ? "点击恢复显示桌面图标（右键可框选新建桌面分区）" : "一键隐藏桌面图标（右键可框选新建桌面分区）", _cleanDeskBtn);
+            };
+            _cleanDeskBtn.MouseRightButtonUp += delegate (object s, MouseButtonEventArgs e)
+            {
+                e.Handled = true;
+                _tip.Hide();
+                ContextMenu menu = ModernUi.CreateFrostedContextMenu();
+                ModernUi.AddMenuItem(menu, "📐 框选新建桌面液态玻璃分区", delegate { EnsureZoneManager().StartInteractiveDrawMode(); });
+                ModernUi.AddMenuItem(menu, _cfg.EnableDesktopZones ? "隐藏全部桌面分区" : "显示全部桌面分区", delegate
+                {
+                    _cfg.EnableDesktopZones = !_cfg.EnableDesktopZones;
+                    _cfg.Save();
+                    OnSettingsChanged();
+                });
+                menu.Items.Add(ModernUi.MakeMenuSeparator());
+                bool hidden = !Native.AreDesktopIconsVisible();
+                ModernUi.AddMenuItem(menu, hidden ? "恢复显示原生桌面图标" : "隐藏原生桌面图标（纯净桌面）", delegate
+                {
+                    Native.ToggleDesktopIcons();
+                    UpdateCleanDesktopVisual();
+                });
+                OpenBarContextMenu(menu, _cleanDeskBtn);
             };
             _rightZone.Children.Add(_cleanDeskBtn);
+
+            // One-click hide/show Desktop Liquid Glass Zones button (paired next to _cleanDeskBtn,
+            // visually distinct frosted glass window icon + violet-cyan indicator)
+            _zonesToggleBtn = CreateActionSlot(out _zonesToggleHoverBg, out _zonesToggleScale);
+            _zonesToggleIconScale = new ScaleTransform(1.0, 1.0);
+            _zonesToggleIcon = new Canvas
+            {
+                Width = 20,
+                Height = 20,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                RenderTransformOrigin = new Point(0.5, 0.5),
+                RenderTransform = _zonesToggleIconScale
+            };
+            _zonesToggleBtn.Children.Add(_zonesToggleIcon);
+            _zonesToggleDot = new Border
+            {
+                Width = 6,
+                Height = 3,
+                CornerRadius = new CornerRadius(1.5),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Bottom,
+                Margin = new Thickness(0, 0, 0, 2),
+                Background = new SolidColorBrush(Color.FromArgb(245, 178, 138, 255)),
+                Visibility = Visibility.Collapsed
+            };
+            _zonesToggleBtn.Children.Add(_zonesToggleDot);
+            _zonesToggleBtn.MouseLeftButtonUp += delegate (object s, MouseButtonEventArgs e)
+            {
+                e.Handled = true;
+                bool zHidden = EnsureZoneManager().ToggleVisualHidden();
+                UpdateCleanDesktopVisual();
+                ShowControlTip("zones:" + zHidden.ToString(),
+                    zHidden ? "已隐藏桌面液态玻璃分区（文件仍安全收纳，点击恢复）" : "已显示桌面液态玻璃分区（点击隐藏）",
+                    _zonesToggleBtn);
+            };
+            _zonesToggleBtn.MouseEnter += delegate
+            {
+                bool zHidden = (_zoneManager != null && _zoneManager.IsVisualHidden);
+                ShowControlTip("zones",
+                    zHidden ? "点击恢复显示桌面液态玻璃分区（右键更多操作）" : "一键隐藏桌面液态玻璃收纳分区（右键更多操作）",
+                    _zonesToggleBtn);
+            };
+            _zonesToggleBtn.MouseRightButtonUp += delegate (object s, MouseButtonEventArgs e)
+            {
+                e.Handled = true;
+                _tip.Hide();
+                bool zHidden = (_zoneManager != null && _zoneManager.IsVisualHidden);
+                bool dHidden = !Native.AreDesktopIconsVisible();
+                ContextMenu menu = ModernUi.CreateFrostedContextMenu();
+                ModernUi.AddMenuItem(menu, zHidden ? "👁 恢复显示桌面液态玻璃分区" : "🙈 隐藏桌面液态玻璃分区（保留收纳）", delegate
+                {
+                    EnsureZoneManager().SetVisualHidden(!zHidden);
+                    UpdateCleanDesktopVisual();
+                });
+                ModernUi.AddMenuItem(menu, (zHidden && dHidden) ? "✨ 一键全部恢复（桌面图标 + 玻璃分区）" : "✨ 一键纯净壁纸（同时隐藏图标 + 玻璃分区）", delegate
+                {
+                    bool targetHide = !(zHidden && dHidden);
+                    EnsureZoneManager().SetVisualHidden(targetHide);
+                    if (Native.AreDesktopIconsVisible() == targetHide)
+                        Native.ToggleDesktopIcons();
+                    UpdateCleanDesktopVisual();
+                });
+                menu.Items.Add(ModernUi.MakeMenuSeparator());
+                ModernUi.AddMenuItem(menu, "📐 框选新建桌面液态玻璃分区", delegate
+                {
+                    EnsureZoneManager().StartInteractiveDrawMode();
+                    UpdateCleanDesktopVisual();
+                });
+                OpenBarContextMenu(menu, _zonesToggleBtn);
+            };
+            _rightZone.Children.Add(_zonesToggleBtn);
 
             // This PC (我的电脑) quick icon
             _thisPcBtn = CreateActionSlot(out _thisPcHoverBg, out _thisPcScale);
@@ -641,12 +1074,7 @@ namespace FrostBar
                 ModernUi.AddMenuItem(menu, "💾 磁盘管理", delegate { Native.OpenUri("diskmgmt.msc"); });
                 ModernUi.AddMenuItem(menu, "🔧 设备管理器", delegate { Native.OpenUri("devmgmt.msc"); });
                 ModernUi.AddMenuItem(menu, "⚙ 系统信息", delegate { Native.OpenUri("ms-settings:about"); });
-                menu.PlacementTarget = _thisPcBtn;
-                menu.Placement = IsVertical
-                    ? (_cfg.AnchorMode == BarAnchorMode.LeftCenter ? System.Windows.Controls.Primitives.PlacementMode.Right : System.Windows.Controls.Primitives.PlacementMode.Left)
-                    : (IsBarInTopHalf() ? System.Windows.Controls.Primitives.PlacementMode.Bottom : System.Windows.Controls.Primitives.PlacementMode.Top);
-                Native.SetForegroundWindow(_hwnd);
-                menu.IsOpen = true;
+                OpenBarContextMenu(menu, _thisPcBtn);
             };
             _thisPcBtn.MouseEnter += delegate { ShowControlTip("thispc", "此电脑 / 我的电脑（右键磁盘与系统工具）", _thisPcBtn); };
             _rightZone.Children.Add(_thisPcBtn);
@@ -666,12 +1094,12 @@ namespace FrostBar
             _recycleBtn.Children.Add(_recycleIcon);
             _recycleDot = new Border
             {
-                Width = 5.5,
-                Height = 5.5,
-                CornerRadius = new CornerRadius(2.75),
+                Width = 5.0,
+                Height = 5.0,
+                CornerRadius = new CornerRadius(2.5),
                 HorizontalAlignment = HorizontalAlignment.Right,
                 VerticalAlignment = VerticalAlignment.Top,
-                Margin = new Thickness(0, 4, 4, 0),
+                Margin = new Thickness(0, 4, 2, 0),
                 Background = new SolidColorBrush(Color.FromArgb(245, 255, 168, 76)),
                 IsHitTestVisible = false,
                 Visibility = Visibility.Collapsed
@@ -694,12 +1122,7 @@ namespace FrostBar
                     Native.EmptyRecycleBinWithConfirm(_hwnd);
                     RunAfterMs(300, delegate { RefreshSystemStatus(); });
                 });
-                menu.PlacementTarget = _recycleBtn;
-                menu.Placement = IsVertical
-                    ? (_cfg.AnchorMode == BarAnchorMode.LeftCenter ? System.Windows.Controls.Primitives.PlacementMode.Right : System.Windows.Controls.Primitives.PlacementMode.Left)
-                    : (IsBarInTopHalf() ? System.Windows.Controls.Primitives.PlacementMode.Bottom : System.Windows.Controls.Primitives.PlacementMode.Top);
-                Native.SetForegroundWindow(_hwnd);
-                menu.IsOpen = true;
+                OpenBarContextMenu(menu, _recycleBtn);
             };
             _recycleBtn.MouseEnter += delegate
             {
@@ -756,9 +1179,9 @@ namespace FrostBar
             _imePillScale = new ScaleTransform(1.0, 1.0);
             _imePill = new Border
             {
-                Width = 22,
-                Height = 22,
-                CornerRadius = new CornerRadius(6),
+                Width = 20,
+                Height = 20,
+                CornerRadius = new CornerRadius(5.5),
                 BorderThickness = new Thickness(1),
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
@@ -768,7 +1191,7 @@ namespace FrostBar
             _imeText = new TextBlock
             {
                 Text = "中",
-                FontSize = 12,
+                FontSize = 11.2,
                 FontWeight = FontWeights.SemiBold,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
@@ -905,20 +1328,58 @@ namespace FrostBar
             };
             _rightZone.Children.Add(_volBtn);
 
+            // Dock-Integrated Weather Pill (click to switch city, press & drag out onto Desktop to detach!)
+            _weatherDockBtn = new Grid
+            {
+                VerticalAlignment = VerticalAlignment.Center,
+                Cursor = Cursors.Hand,
+                Margin = new Thickness(1, 0, 1, 0),
+                Background = Brushes.Transparent
+            };
+            _weatherDockHoverBg = new Border { CornerRadius = new CornerRadius(9), Background = Brushes.Transparent };
+            _weatherDockBtn.Children.Add(_weatherDockHoverBg);
+            _weatherDockStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 1, 4, 1) };
+            _weatherDockTemp = new TextBlock { FontSize = 11.4, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, Text = "☀ --°" };
+            _weatherDockCond = new TextBlock { FontSize = 8.9, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, -1, 0, 0), Text = "天气" };
+            _weatherDockStack.Children.Add(_weatherDockTemp);
+            _weatherDockStack.Children.Add(_weatherDockCond);
+            _weatherDockBtn.Children.Add(_weatherDockStack);
+            AttachWeatherDockEvents();
+            _rightZone.Children.Add(_weatherDockBtn);
+
+            // Dock-Integrated Pomodoro Pill (click to start/pause, press & drag out onto Desktop to detach!)
+            _pomoDockBtn = new Grid
+            {
+                VerticalAlignment = VerticalAlignment.Center,
+                Cursor = Cursors.Hand,
+                Margin = new Thickness(1, 0, 1, 0),
+                Background = Brushes.Transparent
+            };
+            _pomoDockHoverBg = new Border { CornerRadius = new CornerRadius(9), Background = Brushes.Transparent };
+            _pomoDockBtn.Children.Add(_pomoDockHoverBg);
+            _pomoDockStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 1, 4, 1) };
+            _pomoDockTime = new TextBlock { FontSize = 11.4, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, Text = "25:00" };
+            _pomoDockPhase = new TextBlock { FontSize = 8.9, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, -1, 0, 0), Text = "🍅 专注" };
+            _pomoDockStack.Children.Add(_pomoDockTime);
+            _pomoDockStack.Children.Add(_pomoDockPhase);
+            _pomoDockBtn.Children.Add(_pomoDockStack);
+            AttachPomodoroDockEvents();
+            _rightZone.Children.Add(_pomoDockBtn);
+
             // Clock
             _clockBtn = new Grid
             {
                 VerticalAlignment = VerticalAlignment.Center,
                 Cursor = Cursors.Hand,
-                Margin = new Thickness(2, 0, 2, 0),
+                Margin = new Thickness(1, 0, 1, 0),
                 Background = Brushes.Transparent
             };
-            _clockHoverBg = new Border { CornerRadius = new CornerRadius(10), Background = Brushes.Transparent };
+            _clockHoverBg = new Border { CornerRadius = new CornerRadius(9), Background = Brushes.Transparent };
             _clockBtn.Children.Add(_clockHoverBg);
 
-            _clockStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(7, 2, 7, 2) };
-            _clockTime = new TextBlock { FontSize = 12.5, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, Text = DateTime.Now.ToString("HH:mm") };
-            _clockDate = new TextBlock { FontSize = 9.8, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, -1, 0, 0), Text = DateTime.Now.ToString("M/d") };
+            _clockStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 1, 4, 1) };
+            _clockTime = new TextBlock { FontSize = 11.8, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, Text = DateTime.Now.ToString("HH:mm") };
+            _clockDate = new TextBlock { FontSize = 9.3, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, -1, 0, 0), Text = DateTime.Now.ToString("M/d") };
             _clockStack.Children.Add(_clockTime);
             _clockStack.Children.Add(_clockDate);
             _clockBtn.Children.Add(_clockStack);
@@ -1028,6 +1489,8 @@ namespace FrostBar
             {
                 e.Handled = true;
                 Native.ShowDesktop();
+                RunAfterMs(80, delegate { EnsureDesktopOverlaysVisible(); });
+                RunAfterMs(240, delegate { EnsureDesktopOverlaysVisible(); });
             };
             _rightZone.Children.Add(_desktopBtn);
         }
@@ -1146,6 +1609,53 @@ namespace FrostBar
                 _cleanDeskIcon.Children.Add(slash);
             }
             _cleanDeskDot.Visibility = deskHidden ? Visibility.Visible : Visibility.Collapsed;
+
+            // 1b. Liquid Glass Zones Toggle Icon (distinct frosted window-pane card with header + shelves;
+            // amethyst-lavender outline + slash when visually hidden so it never confuses with 2x2 desktop icons!)
+            if (_zonesToggleIcon != null)
+            {
+                _zonesToggleIcon.Children.Clear();
+                bool zonesHidden = (_zoneManager != null && _zoneManager.IsVisualHidden);
+                Brush zStroke = zonesHidden
+                    ? new SolidColorBrush(Color.FromArgb(245, 186, 146, 255))
+                    : fg;
+                Brush zFill = zonesHidden
+                    ? (Brush)Brushes.Transparent
+                    : new LinearGradientBrush(Color.FromArgb(115, 126, 206, 255), Color.FromArgb(95, 168, 134, 255), 45);
+                Border pane = new Border
+                {
+                    Width = 15.5,
+                    Height = 13.0,
+                    CornerRadius = new CornerRadius(3.2),
+                    Background = zFill,
+                    BorderBrush = zStroke,
+                    BorderThickness = new Thickness(1.35)
+                };
+                Canvas.SetLeft(pane, 2.25);
+                Canvas.SetTop(pane, 3.5);
+                _zonesToggleIcon.Children.Add(pane);
+
+                // Mini titlebar divider + two tiny organizer shelf bars inside the glass pane
+                _zonesToggleIcon.Children.Add(new Line { X1 = 3.6, Y1 = 7.2, X2 = 16.4, Y2 = 7.2, Stroke = zStroke, StrokeThickness = 1.0 });
+                if (!zonesHidden)
+                {
+                    Border itemA = new Border { Width = 3.6, Height = 3.6, CornerRadius = new CornerRadius(1.0), Background = zStroke };
+                    Canvas.SetLeft(itemA, 5.0);
+                    Canvas.SetTop(itemA, 9.6);
+                    _zonesToggleIcon.Children.Add(itemA);
+                    Border itemB = new Border { Width = 3.6, Height = 3.6, CornerRadius = new CornerRadius(1.0), Background = zStroke };
+                    Canvas.SetLeft(itemB, 11.2);
+                    Canvas.SetTop(itemB, 9.6);
+                    _zonesToggleIcon.Children.Add(itemB);
+                }
+                else
+                {
+                    Line zSlash = new Line { X1 = 2.5, Y1 = 17.5, X2 = 17.5, Y2 = 2.5, Stroke = zStroke, StrokeThickness = 1.6, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round };
+                    _zonesToggleIcon.Children.Add(zSlash);
+                }
+                if (_zonesToggleDot != null)
+                    _zonesToggleDot.Visibility = zonesHidden ? Visibility.Visible : Visibility.Collapsed;
+            }
 
             // 2. Wi-Fi Vector Icon
             _wifiIcon.Children.Clear();
@@ -1323,10 +1833,384 @@ namespace FrostBar
             return _controlCenterPopup;
         }
 
+        private Rect GetDockVisualRect()
+        {
+            if (ActualWidth <= 0 || ActualHeight <= 0) return Rect.Empty;
+            double visLeft = GetVisibleWindowLeftDip();
+            double visTop = GetVisibleWindowTopDip();
+            double l = visLeft + _glass.Margin.Left;
+            double t = visTop + _glass.Margin.Top;
+            double w = Math.Max(40.0, ActualWidth - _glass.Margin.Left - _glass.Margin.Right);
+            double h = Math.Max(30.0, ActualHeight - _glass.Margin.Top - _glass.Margin.Bottom);
+            return new Rect(l, t, w, h);
+        }
+
+        private MusicVisualizerWindow EnsureMusicVisualizer()
+        {
+            if (_musicViz == null)
+                _musicViz = new MusicVisualizerWindow(_cfg, GetDockVisualRect);
+            return _musicViz;
+        }
+
+        private void OnWidgetDragHoverDock(string label, bool hovering)
+        {
+            if (hovering)
+            {
+                _lastMouseSeen = DateTime.Now;
+                if (_targetHideProgress != 0.0) { _targetHideProgress = 0.0; EnsureRendering(); }
+                if (_glass != null) _glass.TriggerIslandPulse(0.45);
+                ShowControlTip("dock_snap:" + label, "📌 松手将" + label + "收回到 Dock 栏", _clockBtn);
+            }
+            else
+            {
+                if (_lastTipKey != null && _lastTipKey.StartsWith("dock_snap:", StringComparison.Ordinal))
+                {
+                    _lastTipKey = null;
+                    _tip.Hide();
+                }
+            }
+        }
+
+        private WeatherWidgetWindow EnsureWeatherWidget()
+        {
+            if (_weatherWidget == null)
+            {
+                _weatherWidget = new WeatherWidgetWindow(_cfg, delegate
+                {
+                    ApplyVisualStyle();
+                    PositionBar();
+                    if (_settingsPopup != null && _settingsPopup.IsShowingOrOpen) _settingsPopup.SyncFromConfig(true);
+                });
+                _weatherWidget.SetDockDropTarget(GetDockVisualRect, delegate (bool hovering) { OnWidgetDragHoverDock("天气组件", hovering); });
+                _weatherWidget.SetDesktopSnapCallbacks(
+                    delegate (Window w, Rect desired, Rect prev) { return EnsureZoneManager().ResolveDesktopItemMoveAndShowGuides(w, desired, prev); },
+                    delegate (Window w, Rect desired, Rect prev, double minW, double minH) { return EnsureZoneManager().ResolveDesktopItemResizeAndShowGuides(w, desired, prev, minW, minH); },
+                    delegate { if (_zoneManager != null) _zoneManager.HideSnapGuides(); });
+                _weatherWidget.WeatherUpdated += delegate (string temp, string cond, string city, int wmo, bool isDay)
+                {
+                    UpdateWeatherDockPill(temp, cond, wmo, isDay);
+                };
+            }
+            return _weatherWidget;
+        }
+
+        private PomodoroWidgetWindow EnsurePomodoroWidget()
+        {
+            if (_pomodoroWidget == null)
+            {
+                _pomodoroWidget = new PomodoroWidgetWindow(_cfg, delegate
+                {
+                    ApplyVisualStyle();
+                    PositionBar();
+                    if (_settingsPopup != null && _settingsPopup.IsShowingOrOpen) _settingsPopup.SyncFromConfig(true);
+                });
+                _pomodoroWidget.SetDockDropTarget(GetDockVisualRect, delegate (bool hovering) { OnWidgetDragHoverDock("番茄时钟", hovering); });
+                _pomodoroWidget.SetDesktopSnapCallbacks(
+                    delegate (Window w, Rect desired, Rect prev) { return EnsureZoneManager().ResolveDesktopItemMoveAndShowGuides(w, desired, prev); },
+                    delegate (Window w, Rect desired, Rect prev, double minW, double minH) { return EnsureZoneManager().ResolveDesktopItemResizeAndShowGuides(w, desired, prev, minW, minH); },
+                    delegate { if (_zoneManager != null) _zoneManager.HideSnapGuides(); });
+                _pomodoroWidget.StateUpdated += delegate (PomodoroPhase phase, bool running, int remSec, int totalSec, int completed)
+                {
+                    UpdatePomodoroDockPill(phase, running, remSec);
+                };
+            }
+            return _pomodoroWidget;
+        }
+
+        private DesktopZoneManager EnsureZoneManager()
+        {
+            if (_zoneManager == null)
+            {
+                _zoneManager = new DesktopZoneManager(_cfg, Dispatcher, PinExeFromPopup);
+                _zoneManager.ExternalDesktopRectsProvider = CollectDetachedWidgetRects;
+            }
+            return _zoneManager;
+        }
+
+        private List<Rect> CollectDetachedWidgetRects(Window exclude)
+        {
+            List<Rect> rects = new List<Rect>(2);
+            if (_weatherWidget != null && _weatherWidget != exclude && _weatherWidget.IsVisible && !_cfg.WeatherDocked)
+                rects.Add(_weatherWidget.GetVisualRectDip());
+            if (_pomodoroWidget != null && _pomodoroWidget != exclude && _pomodoroWidget.IsVisible && !_cfg.PomodoroDocked)
+                rects.Add(_pomodoroWidget.GetVisualRectDip());
+            return rects;
+        }
+
+        private void EnsureDesktopOverlaysVisible()
+        {
+            if (_zoneManager != null && _cfg.EnableDesktopZones)
+                _zoneManager.EnsureVisibleOnDesktop();
+            if (_weatherWidget != null && _weatherWidget.IsVisible)
+                _weatherWidget.EnsureVisibleOnDesktop();
+            if (_pomodoroWidget != null && _pomodoroWidget.IsVisible)
+                _pomodoroWidget.EnsureVisibleOnDesktop();
+        }
+
+        private void SyncDesktopWidgets()
+        {
+            if (_cfg.ShowWeatherWidget || _weatherWidget != null)
+            {
+                WeatherWidgetWindow wx = EnsureWeatherWidget();
+                wx.SyncVisibility(_fullscreenHidden);
+                UpdateWeatherDockPill(wx.CurrentTempText, wx.CurrentCondText, wx.CurrentWmoCode, wx.CurrentIsDay);
+            }
+            if (_cfg.ShowPomodoroWidget || _pomodoroWidget != null)
+            {
+                PomodoroWidgetWindow pm = EnsurePomodoroWidget();
+                pm.SyncVisibility(_fullscreenHidden);
+                UpdatePomodoroDockPill(pm.CurrentPhase, pm.IsRunning, pm.RemainingSeconds);
+            }
+            if (_zoneManager != null)
+                _zoneManager.SyncSettings();
+        }
+
+        private Point GetCurrentCursorDip()
+        {
+            Native.POINT pt;
+            Native.GetCursorPos(out pt);
+            PresentationSource ps = PresentationSource.FromVisual(this);
+            double sx = (ps != null && ps.CompositionTarget != null) ? ps.CompositionTarget.TransformToDevice.M11 : 1.0;
+            double sy = (ps != null && ps.CompositionTarget != null) ? ps.CompositionTarget.TransformToDevice.M22 : 1.0;
+            return new Point(pt.X / sx, pt.Y / sy);
+        }
+
+        private static string GetWeatherGlyph(int wmo, bool isDay)
+        {
+            if (wmo == 0) return isDay ? "☀" : "🌙";
+            if (wmo == 1 || wmo == 2) return isDay ? "⛅" : "☁";
+            if (wmo == 3) return "☁";
+            if (wmo == 45 || wmo == 48) return "🌫";
+            if ((wmo >= 51 && wmo <= 67) || (wmo >= 80 && wmo <= 82)) return "🌧";
+            if ((wmo >= 71 && wmo <= 77) || (wmo >= 85 && wmo <= 86)) return "❄";
+            if (wmo >= 95) return "⛈";
+            return "☁";
+        }
+
+        private void UpdateWeatherDockPill(string temp, string cond, int wmo, bool isDay)
+        {
+            if (_weatherDockTemp == null || _weatherDockCond == null) return;
+            _weatherDockTemp.Text = GetWeatherGlyph(wmo, isDay) + " " + (string.IsNullOrEmpty(temp) ? "--°" : temp);
+            string shortCond = string.IsNullOrEmpty(cond) ? "天气" : (cond.Length > 4 ? cond.Substring(0, 4) : cond);
+            _weatherDockCond.Text = shortCond;
+        }
+
+        private void UpdatePomodoroDockPill(PomodoroPhase phase, bool running, int remSec)
+        {
+            if (_pomoDockTime == null || _pomoDockPhase == null) return;
+            _pomoDockTime.Text = PomodoroWidgetWindow.FormatTime(remSec);
+            string icon = (phase == PomodoroPhase.ShortBreak) ? "☕" : (phase == PomodoroPhase.LongBreak ? "🌙" : "🍅");
+            string lbl = running
+                ? (icon + " 计时")
+                : (phase == PomodoroPhase.ShortBreak ? "☕ 短休" : (phase == PomodoroPhase.LongBreak ? "🌙 长休" : "🍅 专注"));
+            _pomoDockPhase.Text = lbl;
+
+            bool light = _cfg.IsLightTheme;
+            if (running)
+            {
+                _pomoDockTime.Foreground = (phase == PomodoroPhase.ShortBreak)
+                    ? _pomoShortRunBr
+                    : (phase == PomodoroPhase.LongBreak ? _pomoLongRunBr : _pomoFocusRunBr);
+            }
+            else
+            {
+                _pomoDockTime.Foreground = light ? _barMainTextLight : _barMainTextDark;
+            }
+        }
+
+        private void AttachWeatherDockEvents()
+        {
+            bool pressed = false;
+            bool detaching = false;
+            Point pressDip = new Point();
+
+            _weatherDockBtn.MouseEnter += delegate
+            {
+                _weatherDockHoverBg.Background = GetHoverBrush(0.18);
+                WeatherWidgetWindow wx = EnsureWeatherWidget();
+                string tip = string.Format("{0} · {1} {2}（左键切城市 · 按住拖出到桌面悬浮）", wx.CurrentCityText, wx.CurrentCondText, wx.CurrentTempText);
+                ShowControlTip("weatherdock:" + wx.CurrentTempText + wx.CurrentCityText, tip, _weatherDockBtn);
+            };
+            _weatherDockBtn.MouseLeave += delegate { _weatherDockHoverBg.Background = Brushes.Transparent; };
+
+            _weatherDockBtn.MouseLeftButtonDown += delegate (object s, MouseButtonEventArgs e)
+            {
+                e.Handled = true;
+                pressed = true;
+                detaching = false;
+                pressDip = GetCurrentCursorDip();
+                _weatherDockBtn.CaptureMouse();
+            };
+            _weatherDockBtn.MouseMove += delegate (object s, MouseEventArgs e)
+            {
+                if (!pressed) return;
+                Point cur = GetCurrentCursorDip();
+                if (!detaching && (cur - pressDip).Length >= 18.0)
+                {
+                    detaching = true;
+                    _tip.Hide();
+                }
+                if (detaching)
+                    EnsureWeatherWidget().DetachAndMoveTo(cur);
+            };
+            _weatherDockBtn.MouseLeftButtonUp += delegate (object s, MouseButtonEventArgs e)
+            {
+                e.Handled = true;
+                bool wasPressed = pressed;
+                bool wasDetaching = detaching;
+                pressed = false;
+                detaching = false;
+                _weatherDockBtn.ReleaseMouseCapture();
+                if (!wasPressed) return;
+                _tip.Hide();
+                if (wasDetaching)
+                {
+                    EnsureWeatherWidget().FinishDetachedDrag();
+                    ApplyVisualStyle();
+                    PositionBar();
+                }
+                else
+                {
+                    PopupAnchor a = BuildPopupAnchor(_weatherDockBtn);
+                    EnsureWeatherWidget().OpenCityPickerAt(new Point(a.AnchorCenterX, a.BarVisualTop));
+                }
+            };
+            _weatherDockBtn.LostMouseCapture += delegate
+            {
+                if (detaching) EnsureWeatherWidget().FinishDetachedDrag();
+                pressed = false;
+                detaching = false;
+            };
+            _weatherDockBtn.MouseRightButtonUp += delegate (object s, MouseButtonEventArgs e)
+            {
+                e.Handled = true;
+                _tip.Hide();
+                ContextMenu menu = ModernUi.CreateFrostedContextMenu();
+                ModernUi.AddMenuItem(menu, "🔄 刷新实时天气", delegate { EnsureWeatherWidget().RefreshWeatherAsync(); });
+                ModernUi.AddMenuItem(menu, "📍 切换城市...", delegate
+                {
+                    PopupAnchor a = BuildPopupAnchor(_weatherDockBtn);
+                    EnsureWeatherWidget().OpenCityPickerAt(new Point(a.AnchorCenterX, a.BarVisualTop));
+                });
+                ModernUi.AddMenuItem(menu, "↗ 拖出到桌面悬浮卡片", delegate
+                {
+                    _cfg.WeatherDocked = false;
+                    _cfg.Save();
+                    ApplyVisualStyle();
+                    SyncDesktopWidgets();
+                    PositionBar();
+                });
+                menu.Items.Add(ModernUi.MakeMenuSeparator());
+                ModernUi.AddMenuItem(menu, "隐藏天气组件", delegate
+                {
+                    _cfg.ShowWeatherWidget = false;
+                    _cfg.Save();
+                    OnSettingsChanged();
+                });
+                OpenBarContextMenu(menu, _weatherDockBtn);
+            };
+        }
+
+        private void AttachPomodoroDockEvents()
+        {
+            bool pressed = false;
+            bool detaching = false;
+            Point pressDip = new Point();
+
+            _pomoDockBtn.MouseEnter += delegate
+            {
+                _pomoDockHoverBg.Background = GetHoverBrush(0.18);
+                PomodoroWidgetWindow pm = EnsurePomodoroWidget();
+                string tip = string.Format("番茄时钟 {0}（左键开始/暂停 · 按住拖出到桌面悬浮 · 右键切模式）", PomodoroWidgetWindow.FormatTime(pm.RemainingSeconds));
+                ShowControlTip("pomodock:" + pm.RemainingSeconds.ToString(), tip, _pomoDockBtn);
+            };
+            _pomoDockBtn.MouseLeave += delegate { _pomoDockHoverBg.Background = Brushes.Transparent; };
+
+            _pomoDockBtn.MouseLeftButtonDown += delegate (object s, MouseButtonEventArgs e)
+            {
+                e.Handled = true;
+                pressed = true;
+                detaching = false;
+                pressDip = GetCurrentCursorDip();
+                _pomoDockBtn.CaptureMouse();
+            };
+            _pomoDockBtn.MouseMove += delegate (object s, MouseEventArgs e)
+            {
+                if (!pressed) return;
+                Point cur = GetCurrentCursorDip();
+                if (!detaching && (cur - pressDip).Length >= 18.0)
+                {
+                    detaching = true;
+                    _tip.Hide();
+                }
+                if (detaching)
+                    EnsurePomodoroWidget().DetachAndMoveTo(cur);
+            };
+            _pomoDockBtn.MouseLeftButtonUp += delegate (object s, MouseButtonEventArgs e)
+            {
+                e.Handled = true;
+                bool wasPressed = pressed;
+                bool wasDetaching = detaching;
+                pressed = false;
+                detaching = false;
+                _pomoDockBtn.ReleaseMouseCapture();
+                if (!wasPressed) return;
+                _tip.Hide();
+                if (wasDetaching)
+                {
+                    EnsurePomodoroWidget().FinishDetachedDrag();
+                    ApplyVisualStyle();
+                    PositionBar();
+                }
+                else
+                {
+                    EnsurePomodoroWidget().ToggleStartPause();
+                }
+            };
+            _pomoDockBtn.LostMouseCapture += delegate
+            {
+                if (detaching) EnsurePomodoroWidget().FinishDetachedDrag();
+                pressed = false;
+                detaching = false;
+            };
+            _pomoDockBtn.MouseRightButtonUp += delegate (object s, MouseButtonEventArgs e)
+            {
+                e.Handled = true;
+                _tip.Hide();
+                PomodoroWidgetWindow pm = EnsurePomodoroWidget();
+                ContextMenu menu = ModernUi.CreateFrostedContextMenu();
+                ModernUi.AddMenuItem(menu, pm.IsRunning ? "⏸ 暂停倒计时" : "▶ 开始倒计时", delegate { pm.ToggleStartPause(); });
+                ModernUi.AddMenuItem(menu, "↺ 重置倒计时", delegate { pm.ResetCurrentPhase(); });
+                ModernUi.AddMenuItem(menu, "⏭ 切换 专注 / 短休 / 长休", delegate { pm.CycleNextPhase(false); });
+                menu.Items.Add(ModernUi.MakeMenuSeparator());
+                ModernUi.AddMenuItem(menu, "经典节奏（25 / 5 分钟）", delegate { pm.ApplyPreset(25, 5, 15); });
+                ModernUi.AddMenuItem(menu, "深度专注（45 / 10 分钟）", delegate { pm.ApplyPreset(45, 10, 20); });
+                ModernUi.AddMenuItem(menu, "轻快番茄（15 / 3 分钟）", delegate { pm.ApplyPreset(15, 3, 10); });
+                menu.Items.Add(ModernUi.MakeMenuSeparator());
+                ModernUi.AddMenuItem(menu, "↗ 拖出到桌面悬浮卡片", delegate
+                {
+                    _cfg.PomodoroDocked = false;
+                    _cfg.Save();
+                    ApplyVisualStyle();
+                    SyncDesktopWidgets();
+                    PositionBar();
+                });
+                ModernUi.AddMenuItem(menu, "隐藏番茄时钟", delegate
+                {
+                    _cfg.ShowPomodoroWidget = false;
+                    _cfg.Save();
+                    OnSettingsChanged();
+                });
+                OpenBarContextMenu(menu, _pomoDockBtn);
+            };
+        }
+
         private SettingsPopup EnsureSettings()
         {
             if (_settingsPopup == null)
-                _settingsPopup = new SettingsPopup(_cfg, OnSettingsChanged, delegate { Close(); });
+                _settingsPopup = new SettingsPopup(_cfg, OnSettingsChanged, delegate { Close(); },
+                    delegate { EnsureMusicVisualizer().ShowDemoPreview(); },
+                    delegate { EnsureZoneManager().StartInteractiveDrawMode(); });
             return _settingsPopup;
         }
 
@@ -1380,7 +2264,9 @@ namespace FrostBar
                     RefreshWindows(false);
                     try
                     {
-                        EnsureStartMenu().OpenNear(_items, BuildPopupAnchor(_startBtn));
+                        bool barHidden = !_cfg.OrbMode && (_targetHideProgress > 0.5 || _hideProgress > 0.35 || _userHidden);
+                        PopupAnchor startAnchor = barHidden ? BuildScreenEdgeStartAnchor() : BuildPopupAnchor(_startBtn);
+                        EnsureStartMenu().OpenNear(_items, startAnchor);
                     }
                     catch (Exception ex)
                     {
@@ -1421,7 +2307,26 @@ namespace FrostBar
                     },
                     delegate { Native.OpenNativeStartMenu(); },
                     TogglePinPath,
-                    delegate (string p) { return AppConfig.ContainsPath(_cfg.PinnedPaths, p); });
+                    delegate (string p) { return AppConfig.ContainsPath(_cfg.PinnedPaths, p); },
+                    delegate (List<string> orderedPaths)
+                    {
+                        if (orderedPaths == null || orderedPaths.Count == 0) return;
+                        List<string> next = new List<string>();
+                        for (int i = 0; i < orderedPaths.Count; i++)
+                        {
+                            string p = orderedPaths[i];
+                            if (AppConfig.ContainsPath(_cfg.PinnedPaths, p) && !AppConfig.ContainsPath(next, p))
+                                next.Add(p);
+                        }
+                        for (int i = 0; i < _cfg.PinnedPaths.Count; i++)
+                        {
+                            if (!AppConfig.ContainsPath(next, _cfg.PinnedPaths[i]))
+                                next.Add(_cfg.PinnedPaths[i]);
+                        }
+                        _cfg.PinnedPaths = next;
+                        _cfg.Save();
+                        RefreshWindows(true);
+                    });
             }
             return _startMenuPopup;
         }
@@ -1429,8 +2334,92 @@ namespace FrostBar
         private RadialWheelPopup EnsureRadialWheel()
         {
             if (_radialWheel == null)
+            {
                 _radialWheel = new RadialWheelPopup(_cfg);
+                _radialWheel.WheelClosed += delegate { if (_ctrlMonitor != null) _ctrlMonitor.NotifyWheelClosed(); };
+            }
             return _radialWheel;
+        }
+
+        private GlassAltTabWindow EnsureGlassAltTab()
+        {
+            if (_glassAltTab == null)
+            {
+                _glassAltTab = new GlassAltTabWindow(_cfg, delegate
+                {
+                    if (_ctrlMonitor != null) _ctrlMonitor.NotifyAltTabClosed();
+                });
+            }
+            return _glassAltTab;
+        }
+
+        private void OnAltTabStep(int delta)
+        {
+            if (_fullscreenHidden || !_cfg.UseGlassAltTab) return;
+            GlassAltTabWindow sw = EnsureGlassAltTab();
+            if (sw.IsOpen)
+            {
+                if (delta >= 1001 && delta <= 1009)
+                {
+                    sw.SelectAndCommitIndex(delta - 1001);
+                    return;
+                }
+                if (delta == 2000)
+                {
+                    sw.CloseCurrentWindow();
+                    return;
+                }
+                sw.StepSelection(delta);
+                return;
+            }
+            if (delta >= 1000) return;
+
+            CloseAllPopups();
+            if (_radialWheel != null && _radialWheel.IsOpen) _radialWheel.CancelAndClose();
+            _tip.Hide();
+
+            IntPtr fg = Native.GetForegroundWindow();
+            List<WindowEntry> wins = EnumerateTaskbarWindows(fg);
+            if (wins.Count == 0)
+            {
+                if (_ctrlMonitor != null) _ctrlMonitor.NotifyAltTabClosed();
+                return;
+            }
+
+            List<AltTabWindowItem> items = new List<AltTabWindowItem>(wins.Count);
+            for (int i = 0; i < wins.Count; i++)
+            {
+                WindowEntry w = wins[i];
+                string appName = !string.IsNullOrEmpty(w.ExePath)
+                    ? System.IO.Path.GetFileNameWithoutExtension(w.ExePath)
+                    : w.Title;
+                string iconKey = !string.IsNullOrEmpty(w.ExePath)
+                    ? w.ExePath.ToLowerInvariant()
+                    : ("hwnd:" + w.Hwnd.ToInt64().ToString());
+                items.Add(new AltTabWindowItem
+                {
+                    Hwnd = w.Hwnd,
+                    Title = w.Title,
+                    AppName = appName,
+                    ExePath = w.ExePath,
+                    Icon = HighResIconCache.GetIcon(iconKey, w.ExePath, w.Hwnd, true),
+                    IsMinimized = Native.IsIconic(w.Hwnd)
+                });
+            }
+
+            sw.OpenWithWindows(items, delta);
+        }
+
+        private void OnAltTabCommit()
+        {
+            if (_glassAltTab != null && _glassAltTab.IsOpen)
+                _glassAltTab.CommitAndClose();
+        }
+
+        private void OnAltTabCancel()
+        {
+            if (_glassAltTab != null && _glassAltTab.IsOpen)
+                _glassAltTab.CancelAndClose();
         }
 
         private FloatingOrbWindow EnsureOrb()
@@ -1460,8 +2449,34 @@ namespace FrostBar
             return _orbWindow;
         }
 
+        private void OpenBarContextMenu(ContextMenu menu, UIElement target)
+        {
+            _openBarContextMenus++;
+            _lastMouseSeen = DateTime.Now;
+            if (_targetHideProgress != 0.0) { _targetHideProgress = 0.0; EnsureRendering(); }
+            menu.Closed += delegate
+            {
+                if (_openBarContextMenus > 0) _openBarContextMenus--;
+                _lastMouseSeen = DateTime.Now;
+            };
+            if (target != null)
+            {
+                menu.PlacementTarget = target;
+                menu.Placement = IsVertical
+                    ? (_cfg.AnchorMode == BarAnchorMode.LeftCenter ? System.Windows.Controls.Primitives.PlacementMode.Right : System.Windows.Controls.Primitives.PlacementMode.Left)
+                    : (IsBarInTopHalf() ? System.Windows.Controls.Primitives.PlacementMode.Bottom : System.Windows.Controls.Primitives.PlacementMode.Top);
+            }
+            else
+            {
+                menu.Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint;
+            }
+            Native.SetForegroundWindow(_hwnd);
+            menu.IsOpen = true;
+        }
+
         private bool IsAnyPopupOpen(bool includePreview)
         {
+            if (_itemMenuOpen || _openBarContextMenus > 0) return true;
             if (_desktopStackPopup != null && _desktopStackPopup.IsShowingOrOpen) return true;
             if (_controlCenterPopup != null && _controlCenterPopup.IsShowingOrOpen) return true;
             if (_settingsPopup != null && _settingsPopup.IsShowingOrOpen) return true;
@@ -1477,8 +2492,11 @@ namespace FrostBar
             try
             {
                 HighResIconCache.TrimIfLarge();
+                ShortcutHelper.TrimCache();
+                DesktopStackPopup.TrimSessionCache();
                 if (fullGen2)
                 {
+                    WallpaperBackdrop.ReleaseIdleBuffers();
                     try { System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce; } catch { }
                     GC.Collect(2, GCCollectionMode.Forced, true);
                     GC.WaitForPendingFinalizers();
@@ -1505,6 +2523,10 @@ namespace FrostBar
                 if (_startMenuPopup != null && !_startMenuPopup.IsVisible) { _startMenuPopup.Close(); _startMenuPopup = null; released = true; }
                 if (_previewPopup != null && !_previewPopup.IsVisible) { _previewPopup.Close(); _previewPopup = null; released = true; }
                 if (_radialWheel != null && !_radialWheel.IsOpen && !_radialWheel.IsVisible) { _radialWheel.Close(); _radialWheel = null; released = true; }
+                if (_glassAltTab != null && !_glassAltTab.IsOpen && !_glassAltTab.IsVisible) { _glassAltTab.Close(); _glassAltTab = null; released = true; }
+                if (_hoverOverlay != null && !_hoverOverlayVisible) { _hoverOverlay.Close(); _hoverOverlay = null; released = true; }
+                if (_dragOverlay != null && !_dragOverlayVisible && _draggingItem == null) { _dragOverlay.Close(); _dragOverlay = null; _dragOverlayImg = null; _dragOverlayScale = null; released = true; }
+                if (_zoneManager != null) _zoneManager.ReleaseIdleSnapOverlay();
             }
             catch { }
             if (released) TrimMemory(true);
@@ -1552,7 +2574,7 @@ namespace FrostBar
             if (!force && now < _nextFullscreenCheckUtc) return;
             _nextFullscreenCheckUtc = now.AddMilliseconds(_fullscreenHidden ? 500 : 200);
 
-            bool fullscreen = Native.IsForegroundFullscreen();
+            bool fullscreen = Native.IsForegroundFullscreen(_hwnd);
             if (fullscreen && !_fullscreenHidden) EnterFullscreenMode();
             else if (!fullscreen && _fullscreenHidden) ExitFullscreenMode();
         }
@@ -1571,10 +2593,19 @@ namespace FrostBar
         private void EnterFullscreenMode()
         {
             _fullscreenHidden = true;
+            _awaitingBarArrival = false;
+            _edgeRevealGraceUntilUtc = DateTime.MinValue;
             UpdateCtrlSuppression();
             CloseAllPopups();
             if (_radialWheel != null && _radialWheel.IsOpen) _radialWheel.CancelAndClose();
+            if (_glassAltTab != null && _glassAltTab.IsOpen) _glassAltTab.CancelAndClose();
             if (_previewDwellTimer != null) _previewDwellTimer.Stop();
+            HideHoverOverlay();
+            HideDragOverlay();
+            StopDragEscWatcher();
+            if (_musicViz != null) _musicViz.ForceHideImmediate();
+            if (_weatherWidget != null) _weatherWidget.ForceHideImmediate();
+            if (_pomodoroWidget != null) _pomodoroWidget.ForceHideImmediate();
             _tip.Hide();
             if (_catPet != null) _catPet.SetEnabled(false);
             if (_orbWindow != null) _orbWindow.Hide();
@@ -1603,6 +2634,7 @@ namespace FrostBar
             RefreshSystemStatus();
             RefreshWindows(true);
             RefreshImeStatus(true);
+            SyncDesktopWidgets();
         }
 
         private DockEdge GetCurrentDockEdge()
@@ -1642,6 +2674,75 @@ namespace FrostBar
                 BarVisualTop = GetVisualTopDip(),
                 BarVisualBottom = GetVisualBottomDip(),
                 BarOuterLeft = Left,
+                BarOuterWidth = ActualWidth
+            };
+        }
+
+        private PopupAnchor BuildScreenEdgeStartAnchor()
+        {
+            double scrW = SystemParameters.PrimaryScreenWidth;
+            double scrH = SystemParameters.PrimaryScreenHeight;
+            DockEdge edge = GetCurrentDockEdge();
+            double visLeft = GetVisibleWindowLeftDip();
+            double visTop = GetVisibleWindowTopDip();
+            double startX = Math.Max(40.0, Math.Min(scrW - 40.0, visLeft + FrostedGlassHost.ShadowPad + 28.0));
+            double startY = Math.Max(40.0, Math.Min(scrH - 40.0, visTop + _glass.Margin.Top + 28.0));
+
+            if (edge == DockEdge.Left)
+            {
+                return new PopupAnchor
+                {
+                    Edge = DockEdge.Left,
+                    AnchorCenterX = 12.0,
+                    AnchorCenterY = startY,
+                    BarVisualLeft = 0.0,
+                    BarVisualRight = 10.0,
+                    BarVisualTop = 0.0,
+                    BarVisualBottom = scrH,
+                    BarOuterLeft = 0.0,
+                    BarOuterWidth = 10.0
+                };
+            }
+            if (edge == DockEdge.Right)
+            {
+                return new PopupAnchor
+                {
+                    Edge = DockEdge.Right,
+                    AnchorCenterX = scrW - 12.0,
+                    AnchorCenterY = startY,
+                    BarVisualLeft = scrW - 10.0,
+                    BarVisualRight = scrW,
+                    BarVisualTop = 0.0,
+                    BarVisualBottom = scrH,
+                    BarOuterLeft = scrW - 10.0,
+                    BarOuterWidth = 10.0
+                };
+            }
+            if (edge == DockEdge.Top)
+            {
+                return new PopupAnchor
+                {
+                    Edge = DockEdge.Top,
+                    AnchorCenterX = startX,
+                    AnchorCenterY = 12.0,
+                    BarVisualLeft = visLeft + FrostedGlassHost.ShadowPad,
+                    BarVisualRight = visLeft + ActualWidth - FrostedGlassHost.ShadowPad,
+                    BarVisualTop = 0.0,
+                    BarVisualBottom = 10.0,
+                    BarOuterLeft = visLeft,
+                    BarOuterWidth = ActualWidth
+                };
+            }
+            return new PopupAnchor
+            {
+                Edge = DockEdge.Bottom,
+                AnchorCenterX = startX,
+                AnchorCenterY = scrH - 12.0,
+                BarVisualLeft = visLeft + FrostedGlassHost.ShadowPad,
+                BarVisualRight = visLeft + ActualWidth - FrostedGlassHost.ShadowPad,
+                BarVisualTop = scrH - 10.0,
+                BarVisualBottom = scrH,
+                BarOuterLeft = visLeft,
                 BarOuterWidth = ActualWidth
             };
         }
@@ -1930,6 +3031,7 @@ namespace FrostBar
             int ex = Native.GetWindowLong(_hwnd, Native.GWL_EXSTYLE);
             Native.SetWindowLong(_hwnd, Native.GWL_EXSTYLE,
                 ex | Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE | Native.WS_EX_TOPMOST);
+            Native.EnableWindowFileDrop(_hwnd, this);
         }
 
         private IntPtr WndProcHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
@@ -1939,6 +3041,16 @@ namespace FrostBar
                 handled = true;
                 return new IntPtr(Native.MA_NOACTIVATE);
             }
+            if (msg == Native.WM_DROPFILES)
+            {
+                string[] dropped = Native.ExtractDropFiles(wParam);
+                if (dropped != null && dropped.Length > 0)
+                {
+                    Dispatcher.BeginInvoke(new Action(delegate { PinDroppedPaths(dropped); }));
+                }
+                handled = true;
+                return IntPtr.Zero;
+            }
             return IntPtr.Zero;
         }
 
@@ -1946,6 +3058,9 @@ namespace FrostBar
         {
             InitTrayIcon();
             InstallHooks();
+            DesktopZoneFileOps.OnEntryMoved = OnDesktopZoneEntryMoved;
+            Native.InProcessDropRouter = HandleInProcessDropAtCursor;
+            RelocateMissingPinnedPaths();
             RefreshSystemStatus();
             ApplyVisualStyle();
             RefreshWindows(true);
@@ -1958,11 +3073,14 @@ namespace FrostBar
             _ctrlMonitor = new GlobalCtrlMonitor(
                 _cfg,
                 Dispatcher,
-                delegate { OpenRadialWheel(false); },
+                delegate { OpenRadialWheel(_cfg.RadialTrigger == RadialTriggerMode.DoubleTapCtrl); },
                 delegate { if (_radialWheel != null && _radialWheel.IsOpen) _radialWheel.ExecuteAndClose(); },
                 delegate { if (_radialWheel != null && _radialWheel.IsOpen) _radialWheel.CancelAndClose(); },
                 delegate { if (_radialWheel != null && _radialWheel.IsOpen) _radialWheel.StepPage(1); },
-                delegate { ToggleStartMenu(); });
+                delegate { ToggleStartMenu(); },
+                OnAltTabStep,
+                OnAltTabCommit,
+                OnAltTabCancel);
 
             if (!_ctrlMonitor.IsInstalled && _cfg.RadialTrigger != RadialTriggerMode.Off && _trayIcon != null)
             {
@@ -1981,19 +3099,30 @@ namespace FrostBar
             }
             // Warm the Start-menu app cache so its first open is instant.
             RunAfterMs(2500, delegate { try { EnsureStartMenu().Preload(_items); } catch { } });
+            // Compact startup temporary allocations & release idle wallpaper decode buffer once settled
+            RunAfterMs(6000, delegate { ReleaseHiddenPopups(); TrimMemory(true); });
             // Note: other popups are intentionally NOT pre-built; keeping
             // their UI trees alive costs more memory than the one-time
             // construction saves. They are released after closing instead.
             UpdateFullscreenMode(true);
+            EnsureZoneManager().Initialize();
+            SyncDesktopWidgets();
 
             _slowTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
             _slowTimer.Tick += delegate
             {
                 if (_userHidden || _fullscreenHidden) return;
-                RefreshWindows(false);
-                _clockTime.Text = DateTime.Now.ToString("HH:mm");
-                _clockDate.Text = DateTime.Now.ToString("M/d");
+                DateTime now = DateTime.Now;
+                if (now.Minute != _lastClockMinute)
+                {
+                    _lastClockMinute = now.Minute;
+                    _clockTime.Text = now.ToString("HH:mm");
+                    _clockDate.Text = now.ToString("M/d");
+                }
                 _slowTickCount++;
+                // WinEvent hooks already track window changes in real time (<5ms); backup poll every 3s keeps idle CPU/RAM near zero
+                if (_slowTickCount % 3 == 0)
+                    RefreshWindows(false);
                 if (_slowTickCount % 300 == 0 && _ctrlMonitor != null)
                     _ctrlMonitor.RefreshHookIfIdle();
                 if (_slowTickCount % 2 == 0)
@@ -2159,35 +3288,41 @@ namespace FrostBar
             menu.Items.Add(ModernUi.MakeMenuSeparator());
             ModernUi.AddMenuItem(menu, "语言与输入法设置 ↗", delegate { Native.OpenUri("ms-settings:regionlanguage"); });
 
-            menu.PlacementTarget = _imeBtn;
-            menu.Placement = IsBarInTopHalf()
-                ? System.Windows.Controls.Primitives.PlacementMode.Bottom
-                : System.Windows.Controls.Primitives.PlacementMode.Top;
-            Native.SetForegroundWindow(_hwnd);
-            menu.IsOpen = true;
+            OpenBarContextMenu(menu, _imeBtn);
         }
 
         private void RefreshSystemStatus()
         {
-            _cachedVol = CoreAudioHelper.GetVolumePercent();
-            _cachedMuted = CoreAudioHelper.IsMuted();
-            _cachedNet = WifiHelper.GetStatus();
-            _cachedRecycleCount = Native.GetRecycleBinItemCount();
+            CoreAudioHelper.GetVolumeAndMute(out _cachedVol, out _cachedMuted);
+            DateTime utcNow = DateTime.UtcNow;
+            if (utcNow >= _nextNetRecyclePollUtc)
+            {
+                _nextNetRecyclePollUtc = utcNow.AddSeconds(6.0);
+                _cachedNet = WifiHelper.GetStatus();
+                _cachedRecycleCount = Native.GetRecycleBinItemCount();
+            }
             bool deskHidden = !Native.AreDesktopIconsVisible();
+            bool zonesHidden = (_zoneManager != null && _zoneManager.IsVisualHidden);
 
             int volBucket = (_cachedMuted || _cachedVol == 0) ? 0 : (_cachedVol < 50 ? 1 : 2);
             int sigBucket = !_cachedNet.IsConnected ? 0 : (_cachedNet.SignalPercent >= 65 ? 2 : (_cachedNet.SignalPercent >= 30 ? 1 : 0));
             bool hasTrash = (_cachedRecycleCount > 0);
-            string sig = string.Format("{0}|{1}|{2}|{3}|{4}", volBucket, sigBucket, deskHidden, hasTrash, _cfg.IsLightTheme);
+            string sig = string.Format("{0}|{1}|{2}|{3}|{4}|{5}", volBucket, sigBucket, deskHidden, zonesHidden, hasTrash, _cfg.IsLightTheme);
             if (sig != _lastSysIconSignature)
             {
                 _lastSysIconSignature = sig;
                 RedrawSystemIcons();
             }
+            if (_cfg.ShowMusicVisualizer || _musicViz != null)
+                EnsureMusicVisualizer().PollMusicState(_fullscreenHidden);
         }
+
+        private bool _isShuttingDown = false;
+        private bool _pinnedPathsDirtyOnShutdown = false;
 
         private void OnClosing(object sender, System.ComponentModel.CancelEventArgs e)
         {
+            _isShuttingDown = true;
             DetachRendering();
             try
             {
@@ -2214,6 +3349,13 @@ namespace FrostBar
 
             try
             {
+                if (_slowTimer != null) _slowTimer.Stop();
+                if (_imeTimer != null) _imeTimer.Stop();
+                if (_autoHidePoll != null) _autoHidePoll.Stop();
+                if (_volChimeTimer != null) _volChimeTimer.Stop();
+                if (_previewDwellTimer != null) _previewDwellTimer.Stop();
+                if (_tipDwellTimer != null) _tipDwellTimer.Stop();
+                if (_saveIconSizeTimer != null) _saveIconSizeTimer.Stop();
                 if (_ctrlMonitor != null) { _ctrlMonitor.Dispose(); _ctrlMonitor = null; }
                 if (_trayIcon != null) { _trayIcon.Visible = false; _trayIcon.Dispose(); _trayIcon = null; }
                 if (_desktopStackPopup != null) { _desktopStackPopup.Close(); _desktopStackPopup = null; }
@@ -2224,7 +3366,21 @@ namespace FrostBar
                 if (_allAppsPopup != null) { _allAppsPopup.Close(); _allAppsPopup = null; }
                 if (_startMenuPopup != null) { _startMenuPopup.Close(); _startMenuPopup = null; }
                 if (_radialWheel != null) { _radialWheel.Close(); _radialWheel = null; }
+                if (_glassAltTab != null) { _glassAltTab.Close(); _glassAltTab = null; }
                 if (_orbWindow != null) { _orbWindow.Close(); _orbWindow = null; }
+                if (_hoverOverlay != null) { _hoverOverlay.Close(); _hoverOverlay = null; _hoverOverlayVisible = false; }
+                if (_dragOverlay != null) { _dragOverlay.Close(); _dragOverlay = null; _dragOverlayVisible = false; _dragOverlayImg = null; _dragOverlayScale = null; }
+                if (_musicViz != null) { _musicViz.Close(); _musicViz = null; }
+                if (_weatherWidget != null) { _weatherWidget.Close(); _weatherWidget = null; }
+                if (_pomodoroWidget != null) { _pomodoroWidget.Close(); _pomodoroWidget = null; }
+                // Dispose DesktopZoneManager BEFORE clearing OnEntryMoved so zoned files return
+                // cleanly to Desktop and PinnedPaths sync back to Desktop paths in one save!
+                if (_zoneManager != null) { _zoneManager.Dispose(); _zoneManager = null; }
+                DesktopZoneFileOps.OnEntryMoved = null;
+                Native.InProcessDropRouter = null;
+                if (_pinnedPathsDirtyOnShutdown) { _pinnedPathsDirtyOnShutdown = false; _cfg.Save(); }
+                CoreAudioHelper.ResetAudioMeter();
+                StopDragEscWatcher();
                 if (_tip != null) { _tip.Close(); _tip = null; }
             }
             catch { }
@@ -2232,7 +3388,14 @@ namespace FrostBar
 
         private void OnSessionEnding(object sender, SessionEndingEventArgs e)
         {
+            _isShuttingDown = true;
             Native.SetNativeTaskbarVisible(true);
+            try
+            {
+                if (_zoneManager != null) _zoneManager.SuspendAllZonesToDesktop();
+                if (_pinnedPathsDirtyOnShutdown) { _pinnedPathsDirtyOnShutdown = false; _cfg.Save(); }
+            }
+            catch { }
         }
 
         private void OnDisplayChanged(object sender, EventArgs e)
@@ -2303,7 +3466,13 @@ namespace FrostBar
                     g.FillEllipse(w, 14, 14, 4, 4);
                     g.FillEllipse(w, 20, 14, 4, 4);
                 }
-                return System.Drawing.Icon.FromHandle(bmp.GetHicon());
+                IntPtr hIcon = bmp.GetHicon();
+                try
+                {
+                    using (System.Drawing.Icon tmp = System.Drawing.Icon.FromHandle(hIcon))
+                        return (System.Drawing.Icon)tmp.Clone();
+                }
+                finally { Native.DestroyIcon(hIcon); }
             }
         }
 
@@ -2318,10 +3487,43 @@ namespace FrostBar
         {
             if (idObj != 0 || hwnd == IntPtr.Zero || hwnd == _hwnd) return;
             if (eventType == Native.EVENT_SYSTEM_FOREGROUND)
-                Dispatcher.BeginInvoke(new Action(delegate { UpdateFullscreenMode(true); }));
+            {
+                if (Interlocked.Exchange(ref _pendingFgCheck, 1) == 0)
+                {
+                    Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(delegate
+                    {
+                        Interlocked.Exchange(ref _pendingFgCheck, 0);
+                        UpdateFullscreenMode(true);
+                        if ((_zoneManager != null && _cfg.EnableDesktopZones)
+                            || (_weatherWidget != null && _weatherWidget.IsVisible)
+                            || (_pomodoroWidget != null && _pomodoroWidget.IsVisible))
+                        {
+                            IntPtr fgNow = Native.GetForegroundWindow();
+                            if (fgNow != IntPtr.Zero)
+                            {
+                                StringBuilder clsSb = new StringBuilder(64);
+                                Native.GetClassName(fgNow, clsSb, clsSb.Capacity);
+                                string fgCls = clsSb.ToString();
+                                if (string.Equals(fgCls, "Progman", StringComparison.OrdinalIgnoreCase) ||
+                                    string.Equals(fgCls, "WorkerW", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    EnsureDesktopOverlaysVisible();
+                                }
+                            }
+                        }
+                    }));
+                }
+            }
             if ((DateTime.Now - _lastWinRefresh).TotalMilliseconds < 120) return;
             _lastWinRefresh = DateTime.Now;
-            Dispatcher.BeginInvoke(new Action(delegate { RefreshWindows(false); }));
+            if (Interlocked.Exchange(ref _pendingWinRefresh, 1) == 0)
+            {
+                Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(delegate
+                {
+                    Interlocked.Exchange(ref _pendingWinRefresh, 0);
+                    RefreshWindows(false);
+                }));
+            }
         }
 
         private void TogglePinPath(string exePath)
@@ -2333,6 +3535,24 @@ namespace FrostBar
                 _cfg.PinnedPaths.Add(exePath);
             _cfg.Save();
             RefreshWindows(true);
+        }
+
+        private void SyncPinnedOrderFromItems()
+        {
+            List<string> next = new List<string>();
+            for (int i = 0; i < _items.Count; i++)
+            {
+                DockItemView it = _items[i];
+                if (it.IsPinned && !string.IsNullOrEmpty(it.ExePath) && !AppConfig.ContainsPath(next, it.ExePath))
+                    next.Add(it.ExePath);
+            }
+            for (int i = 0; i < _cfg.PinnedPaths.Count; i++)
+            {
+                if (!AppConfig.ContainsPath(next, _cfg.PinnedPaths[i]))
+                    next.Add(_cfg.PinnedPaths[i]);
+            }
+            _cfg.PinnedPaths = next;
+            _cfg.Save();
         }
 
         private void PinExeFromPopup(string exePath)
@@ -2353,12 +3573,135 @@ namespace FrostBar
             PositionBar();
         }
 
+        private string _lastStructuralSettingsSig = null;
+        private bool? _lastFastThemeLight = null;
+        private int _lastFastCornerRadius = -1;
+        private bool _barLensRefreshPending = false;
+        private int _lastRebuiltIconSize = -1;
+        private bool _lastRebuiltVert = false;
+
+        private string BuildStructuralSettingsSig()
+        {
+            return string.Concat(
+                _cfg.IconSize, "|", _cfg.BarWidthPercent, "|", _cfg.BottomMargin, "|",
+                (int)_cfg.AnchorMode, "|",
+                _cfg.ShowCatPet ? '1' : '0', _cfg.ShowDesktopStack ? '1' : '0', _cfg.ShowDesktopToggle ? '1' : '0',
+                _cfg.ShowSystemFolders ? '1' : '0', _cfg.ShowTrayButton ? '1' : '0', _cfg.ShowImeIndicator ? '1' : '0',
+                _cfg.ShowSystemControls ? '1' : '0', _cfg.ShowWeatherWidget ? '1' : '0', _cfg.WeatherDocked ? '1' : '0',
+                _cfg.ShowPomodoroWidget ? '1' : '0', _cfg.PomodoroDocked ? '1' : '0', _cfg.ShowClock ? '1' : '0',
+                _cfg.ShowOrbButton ? '1' : '0', _cfg.ShowSettingsButton ? '1' : '0', _cfg.OrbMode ? '1' : '0',
+                "|", _cfg.OrbScalePercent, "|", (int)_cfg.OrbShape, "|",
+                _cfg.EnableDesktopZones ? '1' : '0', _cfg.ShowMusicVisualizer ? '1' : '0',
+                _cfg.HideInFullscreen ? '1' : '0', _cfg.DynamicIsland ? '1' : '0', "|", (int)_cfg.AutoHide);
+        }
+
+        private void ApplyLiveColorOnlyFastPath()
+        {
+            bool light = _cfg.IsLightTheme;
+            bool lightChanged = (_lastFastThemeLight == null || _lastFastThemeLight.Value != light);
+            bool radiusChanged = (_lastFastCornerRadius != _cfg.CornerRadius);
+            _lastFastThemeLight = light;
+            _lastFastCornerRadius = _cfg.CornerRadius;
+
+            _glass.ApplyAppearance(_cfg, -1, 1.0);
+            if (radiusChanged) _glass.UpdateClipGeometry();
+            if (lightChanged)
+            {
+                Brush divBrush = light
+                    ? new SolidColorBrush(Color.FromArgb(40, 0, 0, 0))
+                    : new SolidColorBrush(Color.FromArgb(38, 255, 255, 255));
+                divBrush.Freeze();
+                _divLeft.Background = divBrush;
+                _divMid.Background = divBrush;
+                _divRight.Background = divBrush;
+                if (_pinnedRunDivider != null)
+                {
+                    Brush pDiv = light
+                        ? new SolidColorBrush(Color.FromArgb(62, 0, 0, 0))
+                        : new SolidColorBrush(Color.FromArgb(70, 255, 255, 255));
+                    pDiv.Freeze();
+                    _pinnedRunDivider.Background = pDiv;
+                }
+
+                Brush mainTxt = light ? _barMainTextLight : _barMainTextDark;
+                Brush subTxt = light
+                    ? new SolidColorBrush(Color.FromArgb(175, 55, 64, 76))
+                    : new SolidColorBrush(Color.FromArgb(170, 195, 206, 220));
+                subTxt.Freeze();
+                _clockTime.Foreground = mainTxt;
+                _clockDate.Foreground = subTxt;
+                _weatherDockTemp.Foreground = mainTxt;
+                _weatherDockCond.Foreground = subTxt;
+                _pomoDockPhase.Foreground = subTxt;
+                if (_pomodoroWidget != null)
+                    UpdatePomodoroDockPill(_pomodoroWidget.CurrentPhase, _pomodoroWidget.IsRunning, _pomodoroWidget.RemainingSeconds);
+                else
+                    _pomoDockTime.Foreground = mainTxt;
+
+                UpdateDesktopPillIdleBrush();
+                _lastSysIconSignature = null;
+                RedrawSystemIcons();
+                UpdateImeVisual();
+
+                for (int i = 0; i < _items.Count; i++)
+                {
+                    _items[i].HoverBg.Background = light ? Brushes.Black : Brushes.White;
+                    UpdateItemIndicator(_items[i]);
+                }
+            }
+
+            if ((lightChanged || radiusChanged) && !_barLensRefreshPending)
+            {
+                _barLensRefreshPending = true;
+                Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(delegate
+                {
+                    _barLensRefreshPending = false;
+                    if (IsVisible) _glass.UpdateBackdropPosition(Left, Top);
+                }));
+            }
+
+            if (_orbWindow != null && _orbWindow.IsVisible) _orbWindow.ApplyAppearance();
+            if (_musicViz != null && _musicViz.IsVisible) _musicViz.ApplyVisualStyle();
+            if (_weatherWidget != null && _weatherWidget.IsVisible) _weatherWidget.ApplyVisualStyle();
+            if (_pomodoroWidget != null && _pomodoroWidget.IsVisible) _pomodoroWidget.ApplyVisualStyle();
+            if (_zoneManager != null) _zoneManager.SyncAppearanceFast();
+        }
+
         private void OnSettingsChanged()
         {
+            string structSig = BuildStructuralSettingsSig();
+            if (structSig == _lastStructuralSettingsSig)
+            {
+                // Pure Theme / Opacity / Blur / CornerRadius live tweak -> sub-1ms GPU-only update across Dock + Desktop Zones + Widgets!
+                ApplyLiveColorOnlyFastPath();
+                return;
+            }
+            _lastStructuralSettingsSig = structSig;
+            _lastFastThemeLight = _cfg.IsLightTheme;
+            _lastFastCornerRadius = _cfg.CornerRadius;
+
             if (!_cfg.HideInFullscreen && _fullscreenHidden) ExitFullscreenMode();
+            if (!_cfg.DynamicIsland)
+            {
+                SnapIslandSpring();
+                HideHoverOverlay();
+            }
+            if (_tip != null) _tip.IslandEnabled = _cfg.DynamicIsland;
             ApplyVisualStyle();
+            if (_musicViz != null)
+            {
+                _musicViz.ApplyVisualStyle();
+                _musicViz.PollMusicState(_fullscreenHidden);
+            }
             UpdateFullscreenMode(true);
-            RebuildAppItemSizes();
+            EnsureZoneManager().Initialize();
+            SyncDesktopWidgets();
+            if (_cfg.IconSize != _lastRebuiltIconSize || IsVertical != _lastRebuiltVert)
+            {
+                _lastRebuiltIconSize = _cfg.IconSize;
+                _lastRebuiltVert = IsVertical;
+                RebuildAppItemSizes();
+            }
             PositionBar();
             if (_cfg.AutoHide == AutoHideMode.Off)
             {
@@ -2374,7 +3717,10 @@ namespace FrostBar
             // Proportionally scale ALL bar system icons, dividers, and clock with bar height/width!
             double uiScale = Math.Max(0.72, Math.Min(1.62, _cfg.IconSize / 32.0));
             int slot = _cfg.IconSize + 14;
-            int miniSlot = Math.Max(28, (int)Math.Round(38.0 * uiScale));
+            // Compact right-side utility widgets: crisp 30-34px tool buttons and 26-30px system mini buttons
+            // so the Dock saves horizontal space for the two-part [Pinned | Running] app areas!
+            int toolSlot = Math.Max(29, (int)Math.Round(31.0 * Math.Min(1.24, uiScale)));
+            int miniSlot = Math.Max(24, (int)Math.Round(27.0 * Math.Min(1.22, uiScale)));
 
             // Dynamic top margin gives the cute cat a click-through roof directly touching the top glass rim!
             if (_catPet != null)
@@ -2436,7 +3782,7 @@ namespace FrostBar
                     _rightZone.Orientation = Orientation.Horizontal;
                     _rightZone.HorizontalAlignment = HorizontalAlignment.Right;
                     _rightZone.VerticalAlignment = VerticalAlignment.Center;
-                    _glass.InnerPadding = new Thickness(10, 5, 10, 5);
+                    _glass.InnerPadding = new Thickness(9, 5, 8, 5);
                 }
             }
 
@@ -2463,99 +3809,155 @@ namespace FrostBar
 
             _startBtn.Width = slot;
             _startBtn.Height = slot;
-            _stackBtn.Width = slot;
-            _stackBtn.Height = slot;
-            _cleanDeskBtn.Width = vert ? slot : (miniSlot + 2);
-            _cleanDeskBtn.Height = vert ? miniSlot : slot;
-            _thisPcBtn.Width = vert ? slot : (miniSlot + 2);
-            _thisPcBtn.Height = vert ? miniSlot : slot;
-            _recycleBtn.Width = vert ? slot : (miniSlot + 2);
-            _recycleBtn.Height = vert ? miniSlot : slot;
+            Thickness compactBtnMargin = vert ? new Thickness(0, 0.5, 0, 0.5) : new Thickness(0, 0, 0, 0);
+            _stackBtn.Width = vert ? slot : toolSlot;
+            _stackBtn.Height = vert ? toolSlot : slot;
+            _stackBtn.Margin = compactBtnMargin;
+            _cleanDeskBtn.Width = vert ? slot : toolSlot;
+            _cleanDeskBtn.Height = vert ? toolSlot : slot;
+            _cleanDeskBtn.Margin = compactBtnMargin;
+            _zonesToggleBtn.Width = vert ? slot : toolSlot;
+            _zonesToggleBtn.Height = vert ? toolSlot : slot;
+            _zonesToggleBtn.Margin = compactBtnMargin;
+            _thisPcBtn.Width = vert ? slot : toolSlot;
+            _thisPcBtn.Height = vert ? toolSlot : slot;
+            _thisPcBtn.Margin = compactBtnMargin;
+            _recycleBtn.Width = vert ? slot : toolSlot;
+            _recycleBtn.Height = vert ? toolSlot : slot;
+            _recycleBtn.Margin = compactBtnMargin;
             _trayBtn.Width = vert ? slot : miniSlot;
             _trayBtn.Height = vert ? miniSlot : slot;
+            _trayBtn.Margin = compactBtnMargin;
             _imeBtn.Width = vert ? slot : miniSlot;
             _imeBtn.Height = vert ? miniSlot : slot;
+            _imeBtn.Margin = compactBtnMargin;
             _wifiBtn.Width = vert ? slot : miniSlot;
             _wifiBtn.Height = vert ? miniSlot : slot;
+            _wifiBtn.Margin = compactBtnMargin;
             _volBtn.Width = vert ? slot : miniSlot;
             _volBtn.Height = vert ? miniSlot : slot;
+            _volBtn.Margin = compactBtnMargin;
             _orbBtn.Width = vert ? slot : miniSlot;
             _orbBtn.Height = vert ? miniSlot : slot;
+            _orbBtn.Margin = compactBtnMargin;
             _gearBtn.Width = vert ? slot : miniSlot;
             _gearBtn.Height = vert ? miniSlot : slot;
+            _gearBtn.Margin = compactBtnMargin;
             _clockBtn.Width = vert ? slot : double.NaN;
             _clockBtn.Height = vert ? double.NaN : slot;
-            _clockStack.Margin = vert ? new Thickness(2, 4, 2, 4) : new Thickness(7, 2, 7, 2);
+            _clockBtn.Margin = vert ? new Thickness(0, 1, 0, 1) : new Thickness(1, 0, 1, 0);
+            _clockStack.Margin = vert ? new Thickness(1, 3, 1, 3) : new Thickness(4, 1, 4, 1);
 
-            // Scale every vector icon & badge harmoniously inside its slot
+            _weatherDockBtn.Width = vert ? slot : double.NaN;
+            _weatherDockBtn.Height = vert ? double.NaN : slot;
+            _weatherDockBtn.Margin = vert ? new Thickness(0, 1, 0, 1) : new Thickness(1, 0, 1, 0);
+            _weatherDockStack.Margin = vert ? new Thickness(1, 2, 1, 2) : new Thickness(4, 1, 4, 1);
+
+            _pomoDockBtn.Width = vert ? slot : double.NaN;
+            _pomoDockBtn.Height = vert ? double.NaN : slot;
+            _pomoDockBtn.Margin = vert ? new Thickness(0, 1, 0, 1) : new Thickness(1, 0, 1, 0);
+            _pomoDockStack.Margin = vert ? new Thickness(1, 2, 1, 2) : new Thickness(4, 1, 4, 1);
+
+            // Scale every vector icon & badge harmoniously inside its slot (refined compact scale on right utility zone)
             double sysScale = Math.Max(0.75, Math.Min(1.50, _cfg.IconSize / 32.0));
+            double rightIconScale = Math.Max(0.76, Math.Min(1.16, (_cfg.IconSize / 32.0) * 0.90));
             if (_startLogoScale != null) { _startLogoScale.ScaleX = sysScale; _startLogoScale.ScaleY = sysScale; }
-            if (_stackIconScale != null) { _stackIconScale.ScaleX = sysScale; _stackIconScale.ScaleY = sysScale; }
-            if (_cleanDeskIconScale != null) { _cleanDeskIconScale.ScaleX = sysScale; _cleanDeskIconScale.ScaleY = sysScale; }
-            if (_thisPcIconScale != null) { _thisPcIconScale.ScaleX = sysScale; _thisPcIconScale.ScaleY = sysScale; }
-            if (_recycleIconScale != null) { _recycleIconScale.ScaleX = sysScale; _recycleIconScale.ScaleY = sysScale; }
-            if (_trayIconScale != null) { _trayIconScale.ScaleX = sysScale; _trayIconScale.ScaleY = sysScale; }
-            if (_imePillScale != null) { _imePillScale.ScaleX = sysScale; _imePillScale.ScaleY = sysScale; }
-            if (_wifiIconScale != null) { _wifiIconScale.ScaleX = sysScale; _wifiIconScale.ScaleY = sysScale; }
-            if (_volIconScale != null) { _volIconScale.ScaleX = sysScale; _volIconScale.ScaleY = sysScale; }
-            if (_orbIconScale != null) { _orbIconScale.ScaleX = sysScale; _orbIconScale.ScaleY = sysScale; }
-            if (_gearIconScale != null) { _gearIconScale.ScaleX = sysScale; _gearIconScale.ScaleY = sysScale; }
+            if (_stackIconScale != null) { _stackIconScale.ScaleX = rightIconScale * 0.96; _stackIconScale.ScaleY = rightIconScale * 0.96; }
+            if (_cleanDeskIconScale != null) { _cleanDeskIconScale.ScaleX = rightIconScale; _cleanDeskIconScale.ScaleY = rightIconScale; }
+            if (_zonesToggleIconScale != null) { _zonesToggleIconScale.ScaleX = rightIconScale; _zonesToggleIconScale.ScaleY = rightIconScale; }
+            if (_thisPcIconScale != null) { _thisPcIconScale.ScaleX = rightIconScale; _thisPcIconScale.ScaleY = rightIconScale; }
+            if (_recycleIconScale != null) { _recycleIconScale.ScaleX = rightIconScale; _recycleIconScale.ScaleY = rightIconScale; }
+            if (_trayIconScale != null) { _trayIconScale.ScaleX = rightIconScale; _trayIconScale.ScaleY = rightIconScale; }
+            if (_imePillScale != null) { _imePillScale.ScaleX = rightIconScale; _imePillScale.ScaleY = rightIconScale; }
+            if (_wifiIconScale != null) { _wifiIconScale.ScaleX = rightIconScale; _wifiIconScale.ScaleY = rightIconScale; }
+            if (_volIconScale != null) { _volIconScale.ScaleX = rightIconScale; _volIconScale.ScaleY = rightIconScale; }
+            if (_orbIconScale != null) { _orbIconScale.ScaleX = rightIconScale; _orbIconScale.ScaleY = rightIconScale; }
+            if (_gearIconScale != null) { _gearIconScale.ScaleX = rightIconScale; _gearIconScale.ScaleY = rightIconScale; }
 
-            double divLen = Math.Round(20.0 * sysScale);
+            double divLen = Math.Round(19.0 * rightIconScale);
             Border[] divs = new Border[] { _divLeft, _divMid, _divRight };
             for (int d = 0; d < divs.Length; d++)
             {
+                double gap = (d == 0) ? 5.0 : 3.5;
                 if (vert)
                 {
                     divs[d].Width = divLen;
                     divs[d].Height = 1;
-                    divs[d].Margin = new Thickness(0, 5, 0, 5);
+                    divs[d].Margin = new Thickness(0, gap, 0, gap);
                     divs[d].HorizontalAlignment = HorizontalAlignment.Center;
                 }
                 else
                 {
                     divs[d].Width = 1;
                     divs[d].Height = divLen;
-                    divs[d].Margin = new Thickness(6, 0, 6, 0);
+                    divs[d].Margin = new Thickness(gap, 0, gap, 0);
                     divs[d].VerticalAlignment = VerticalAlignment.Center;
+                }
+            }
+
+            if (_pinnedRunDivider != null)
+            {
+                double prLen = Math.Round(24.0 * Math.Min(1.32, sysScale));
+                if (vert)
+                {
+                    _pinnedRunDivider.Width = prLen;
+                    _pinnedRunDivider.Height = PinnedRunDivThick;
+                    _pinnedRunDivider.Margin = new Thickness(0, PinnedRunDivMargin, 0, PinnedRunDivMargin);
+                    _pinnedRunDivider.HorizontalAlignment = HorizontalAlignment.Center;
+                    _pinnedRunDivider.VerticalAlignment = VerticalAlignment.Center;
+                }
+                else
+                {
+                    _pinnedRunDivider.Width = PinnedRunDivThick;
+                    _pinnedRunDivider.Height = prLen;
+                    _pinnedRunDivider.Margin = new Thickness(PinnedRunDivMargin, 0, PinnedRunDivMargin, 0);
+                    _pinnedRunDivider.HorizontalAlignment = HorizontalAlignment.Center;
+                    _pinnedRunDivider.VerticalAlignment = VerticalAlignment.Center;
                 }
             }
 
             if (vert)
             {
                 _desktopBtn.Width = slot;
-                _desktopBtn.Height = 12;
-                _desktopBtn.Margin = new Thickness(0, 3, 0, 0);
-                _desktopPill.Width = Math.Round(22.0 * sysScale);
-                _desktopPill.Height = 3.5;
+                _desktopBtn.Height = 10;
+                _desktopBtn.Margin = new Thickness(0, 2, 0, 0);
+                _desktopPill.Width = Math.Round(19.0 * rightIconScale);
+                _desktopPill.Height = 3.0;
             }
             else
             {
-                _desktopBtn.Width = 12;
+                _desktopBtn.Width = 9;
                 _desktopBtn.Height = double.NaN;
-                _desktopBtn.Margin = new Thickness(3, 0, 0, 0);
-                _desktopPill.Width = 3.5;
-                _desktopPill.Height = Math.Round(22.0 * sysScale);
+                _desktopBtn.Margin = new Thickness(1, 0, 0, 0);
+                _desktopPill.Width = 3.0;
+                _desktopPill.Height = Math.Round(19.0 * rightIconScale);
             }
 
-            double clockScale = vert ? Math.Max(0.76, Math.Min(1.18, _cfg.IconSize / 34.0)) : Math.Max(0.80, Math.Min(1.45, _cfg.IconSize / 32.0));
-            _clockTime.FontSize = Math.Round(12.5 * clockScale, 1);
-            _clockDate.FontSize = Math.Round(9.8 * clockScale, 1);
+            double clockScale = vert ? Math.Max(0.76, Math.Min(1.12, _cfg.IconSize / 34.0)) : Math.Max(0.80, Math.Min(1.20, _cfg.IconSize / 32.0));
+            _clockTime.FontSize = Math.Round(11.8 * clockScale, 1);
+            _clockDate.FontSize = Math.Round(9.3 * clockScale, 1);
+            _weatherDockTemp.FontSize = Math.Round(11.2 * clockScale, 1);
+            _weatherDockCond.FontSize = Math.Round(8.8 * clockScale, 1);
+            _pomoDockTime.FontSize = Math.Round(11.2 * clockScale, 1);
+            _pomoDockPhase.FontSize = Math.Round(8.8 * clockScale, 1);
 
             _stackBtn.Visibility = _cfg.ShowDesktopStack ? Visibility.Visible : Visibility.Collapsed;
             _cleanDeskBtn.Visibility = _cfg.ShowDesktopToggle ? Visibility.Visible : Visibility.Collapsed;
+            _zonesToggleBtn.Visibility = _cfg.EnableDesktopZones ? Visibility.Visible : Visibility.Collapsed;
             _thisPcBtn.Visibility = _cfg.ShowSystemFolders ? Visibility.Visible : Visibility.Collapsed;
             _recycleBtn.Visibility = _cfg.ShowSystemFolders ? Visibility.Visible : Visibility.Collapsed;
-            _divMid.Visibility = (_cfg.ShowDesktopStack || _cfg.ShowDesktopToggle || _cfg.ShowSystemFolders) ? Visibility.Visible : Visibility.Collapsed;
+            _divMid.Visibility = (_cfg.ShowDesktopStack || _cfg.ShowDesktopToggle || _cfg.EnableDesktopZones || _cfg.ShowSystemFolders) ? Visibility.Visible : Visibility.Collapsed;
 
             _trayBtn.Visibility = _cfg.ShowTrayButton ? Visibility.Visible : Visibility.Collapsed;
             _imeBtn.Visibility = _cfg.ShowImeIndicator ? Visibility.Visible : Visibility.Collapsed;
             _wifiBtn.Visibility = _cfg.ShowSystemControls ? Visibility.Visible : Visibility.Collapsed;
             _volBtn.Visibility = _cfg.ShowSystemControls ? Visibility.Visible : Visibility.Collapsed;
+            _weatherDockBtn.Visibility = (_cfg.ShowWeatherWidget && _cfg.WeatherDocked) ? Visibility.Visible : Visibility.Collapsed;
+            _pomoDockBtn.Visibility = (_cfg.ShowPomodoroWidget && _cfg.PomodoroDocked) ? Visibility.Visible : Visibility.Collapsed;
             _clockBtn.Visibility = _cfg.ShowClock ? Visibility.Visible : Visibility.Collapsed;
             _orbBtn.Visibility = _cfg.ShowOrbButton ? Visibility.Visible : Visibility.Collapsed;
             _gearBtn.Visibility = _cfg.ShowSettingsButton ? Visibility.Visible : Visibility.Collapsed;
-            _divRight.Visibility = (_cfg.ShowTrayButton || _cfg.ShowImeIndicator || _cfg.ShowSystemControls || _cfg.ShowClock || _cfg.ShowOrbButton || _cfg.ShowSettingsButton) ? Visibility.Visible : Visibility.Collapsed;
+            _divRight.Visibility = (_cfg.ShowTrayButton || _cfg.ShowImeIndicator || _cfg.ShowSystemControls || (_cfg.ShowWeatherWidget && _cfg.WeatherDocked) || (_cfg.ShowPomodoroWidget && _cfg.PomodoroDocked) || _cfg.ShowClock || _cfg.ShowOrbButton || _cfg.ShowSettingsButton) ? Visibility.Visible : Visibility.Collapsed;
 
             _glass.ApplyAppearance(_cfg, -1, 1.0);
             if (vert)
@@ -2584,13 +3986,28 @@ namespace FrostBar
             _divLeft.Background = divBrush;
             _divMid.Background = divBrush;
             _divRight.Background = divBrush;
+            if (_pinnedRunDivider != null)
+            {
+                _pinnedRunDivider.Background = light
+                    ? new SolidColorBrush(Color.FromArgb(62, 0, 0, 0))
+                    : new SolidColorBrush(Color.FromArgb(70, 255, 255, 255));
+            }
 
-            _clockTime.Foreground = light
+            Brush mainTxt = light
                 ? new SolidColorBrush(Color.FromArgb(242, 22, 26, 32))
                 : new SolidColorBrush(Color.FromArgb(246, 245, 248, 254));
-            _clockDate.Foreground = light
+            Brush subTxt = light
                 ? new SolidColorBrush(Color.FromArgb(175, 55, 64, 76))
                 : new SolidColorBrush(Color.FromArgb(170, 195, 206, 220));
+            _clockTime.Foreground = mainTxt;
+            _clockDate.Foreground = subTxt;
+            _weatherDockTemp.Foreground = mainTxt;
+            _weatherDockCond.Foreground = subTxt;
+            _pomoDockPhase.Foreground = subTxt;
+            if (_pomodoroWidget != null)
+                UpdatePomodoroDockPill(_pomodoroWidget.CurrentPhase, _pomodoroWidget.IsRunning, _pomodoroWidget.RemainingSeconds);
+            else
+                _pomoDockTime.Foreground = mainTxt;
 
             UpdateDesktopPillIdleBrush();
             _lastSysIconSignature = null;
@@ -2609,6 +4026,9 @@ namespace FrostBar
                 _orbWindow.ApplyAppearance();
                 if (_orbWindow.IsVisible) _orbWindow.PositionOrb();
             }
+            _lastStructuralSettingsSig = BuildStructuralSettingsSig();
+            _lastFastThemeLight = _cfg.IsLightTheme;
+            _lastFastCornerRadius = _cfg.CornerRadius;
         }
 
         private void UpdateDesktopPillIdleBrush()
@@ -2620,16 +4040,70 @@ namespace FrostBar
 
         private Brush GetHoverBrush(double opacity)
         {
-            if (Math.Abs(opacity - 0.18) < 0.01)
-                return _cfg.IsLightTheme ? _hoverLight18 : _hoverDark18;
-            byte a = (byte)Math.Max(0, Math.Min(255, (int)(opacity * 255)));
-            Color c = _cfg.IsLightTheme ? Color.FromArgb(a, 0, 0, 0) : Color.FromArgb(a, 255, 255, 255);
-            return new SolidColorBrush(c);
+            // Keep all Dock icons frameless over the Liquid Glass surface (no dark rectangular box!)
+            return Brushes.Transparent;
         }
 
         private void OnBarSizeChanged(object sender, SizeChangedEventArgs e)
         {
             PositionBar();
+
+            bool significant = Math.Abs(e.NewSize.Width - e.PreviousSize.Width) > 1.5
+                            || Math.Abs(e.NewSize.Height - e.PreviousSize.Height) > 1.5;
+            if (significant && _cfg.DynamicIsland && IsVisible && !_isDraggingBar && _resizeEdge == 0
+                && !_fullscreenHidden && !_cfg.OrbMode && e.PreviousSize.Width > 20 && e.PreviousSize.Height > 20
+                && e.NewSize.Width > 20 && e.NewSize.Height > 20)
+            {
+                StartIslandMorph(e.PreviousSize, e.NewSize);
+            }
+        }
+
+        private void StartIslandMorph(Size previous, Size target)
+        {
+            if (_glassScale == null) return;
+            // Pure-GPU Dynamic Island elastic morph with subtle volume-preserving squash-and-stretch.
+            // Window itself stays at SizeToContent without toggling SizeToContent or calling UpdateLayout(),
+            // completely eliminating DWM surface thrashing and SizeChanged reentrancy!
+            double ratioX = Math.Max(0.84, Math.Min(1.20, previous.Width / target.Width));
+            double ratioY = Math.Max(0.86, Math.Min(1.18, previous.Height / target.Height));
+            if (Math.Abs(ratioX - 1.0) > Math.Abs(ratioY - 1.0))
+                ratioY = Math.Max(0.92, Math.Min(1.08, ratioY * (1.0 + (1.0 - ratioX) * 0.16)));
+            else
+                ratioX = Math.Max(0.92, Math.Min(1.08, ratioX * (1.0 + (1.0 - ratioY) * 0.16)));
+
+            _islandScaleX = ratioX;
+            _islandScaleY = ratioY;
+            _islandVelX = 0.0;
+            _islandVelY = 0.0;
+            _islandSpringActive = true;
+            _glassScale.ScaleX = _islandScaleX;
+            _glassScale.ScaleY = _islandScaleY;
+            if (_glass != null) _glass.TriggerIslandPulse(0.55);
+            EnsureRendering();
+        }
+
+        private void TriggerIslandTactilePulse()
+        {
+            if (!_cfg.DynamicIsland || _glassScale == null || _isDraggingBar || _resizeEdge != 0) return;
+            _islandVelX += IsVertical ? 0.16 : 0.24;
+            _islandVelY += IsVertical ? 0.24 : 0.16;
+            _islandSpringActive = true;
+            if (_glass != null) _glass.TriggerIslandPulse(0.38);
+            EnsureRendering();
+        }
+
+        private void SnapIslandSpring()
+        {
+            _islandSpringActive = false;
+            _islandScaleX = 1.0;
+            _islandScaleY = 1.0;
+            _islandVelX = 0.0;
+            _islandVelY = 0.0;
+            if (_glassScale != null)
+            {
+                _glassScale.ScaleX = 1.0;
+                _glassScale.ScaleY = 1.0;
+            }
         }
 
         private double GetVisibleWindowLeftDip()
@@ -2724,13 +4198,14 @@ namespace FrostBar
                 _catPet.Stage.IsHitTestVisible = (_hideProgress < 0.25);
                 if (_glass.ActualWidth > 0) _catPet.UpdateStageWidth(_glass.ActualWidth);
             }
+            if (_musicViz != null) _musicViz.SyncToDockIfAnchored();
         }
 
         // ==================== WINDOW ENUMERATION ====================
 
         private void RefreshWindows(bool forceRebuild)
         {
-            if (_fullscreenHidden) return;
+            if (_fullscreenHidden || _draggingItem != null || _dragEnding) return;
             IntPtr fg = Native.GetForegroundWindow();
             List<WindowEntry> running = EnumerateTaskbarWindows(fg);
 
@@ -2739,6 +4214,7 @@ namespace FrostBar
             Dictionary<string, string> exeMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             Dictionary<string, string> nameMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             HashSet<string> pinnedSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            List<string> pinnedLnkKeys = new List<string>();
 
             for (int i = 0; i < _cfg.PinnedPaths.Count; i++)
             {
@@ -2752,6 +4228,8 @@ namespace FrostBar
                     exeMap[key] = path;
                     nameMap[key] = System.IO.Path.GetFileNameWithoutExtension(path);
                     pinnedSet.Add(key);
+                    if (path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
+                        pinnedLnkKeys.Add(key);
                 }
             }
 
@@ -2766,6 +4244,12 @@ namespace FrostBar
                     w.ExePath.EndsWith("ApplicationFrameHost.exe", StringComparison.OrdinalIgnoreCase))
                 {
                     key = "uwp:" + w.Title;
+                }
+
+                if (!winMap.ContainsKey(key) && pinnedLnkKeys.Count > 0)
+                {
+                    string matchedLnk = FindMatchingPinnedLnkKey(w, pinnedLnkKeys, exeMap, nameMap);
+                    if (matchedLnk != null) key = matchedLnk;
                 }
 
                 if (!winMap.ContainsKey(key))
@@ -2800,7 +4284,6 @@ namespace FrostBar
                 for (int i = 0; i < _items.Count; i++) oldCycle[_items[i].Id] = _items[i].CycleIndex;
 
                 _items.Clear();
-                _appsPanel.Children.Clear();
 
                 for (int i = 0; i < newOrder.Count; i++)
                 {
@@ -2813,9 +4296,9 @@ namespace FrostBar
                     if (oldCycle.TryGetValue(key, out cyc)) item.CycleIndex = cyc;
 
                     _items.Add(item);
-                    _appsPanel.Children.Add(item.Root);
                 }
 
+                SyncAppsPanelChildren();
                 UpdateLayout();
                 UpdateAppsScrollCues();
                 PositionBar();
@@ -2831,6 +4314,111 @@ namespace FrostBar
             }
 
             AutoScrollActiveItemIntoView();
+        }
+
+        // ==================== TWO-PART DOCK (固定软件位置 | 运行软件) HELPERS ====================
+
+        private static string FindMatchingPinnedLnkKey(
+            WindowEntry w,
+            List<string> pinnedLnkKeys,
+            Dictionary<string, string> exeMap,
+            Dictionary<string, string> nameMap)
+        {
+            if (w == null || string.IsNullOrEmpty(w.ExePath)) return null;
+            string winExe = w.ExePath.Replace('/', '\\');
+            string winTitle = w.Title ?? "";
+
+            for (int i = 0; i < pinnedLnkKeys.Count; i++)
+            {
+                string lnkKey = pinnedLnkKeys[i];
+                string lnkPath;
+                if (!exeMap.TryGetValue(lnkKey, out lnkPath)) continue;
+                ShortcutInfo info = ShortcutHelper.InspectShortcut(lnkPath);
+                if (info == null) continue;
+
+                // 1. Custom icon .exe directly matches the running window's .exe (e.g. wrapper .lnk -> launcher.py -> app.exe)
+                if (!string.IsNullOrEmpty(info.IconLocationPath) &&
+                    info.IconLocationPath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(info.IconLocationPath, winExe, StringComparison.OrdinalIgnoreCase))
+                {
+                    return lnkKey;
+                }
+
+                // 2. Shortcut TargetPath matches the running window's .exe
+                if (!string.IsNullOrEmpty(info.TargetPath))
+                {
+                    string normTarget = info.TargetPath.Replace('/', '\\');
+                    if (string.Equals(normTarget, winExe, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (!ShortcutHelper.IsGenericHostExe(normTarget))
+                            return lnkKey;
+
+                        // For generic runtime hosts (pythonw.exe / cmd.exe / node.exe), also verify title matches shortcut name
+                        string lnkName;
+                        if (nameMap.TryGetValue(lnkKey, out lnkName) && !string.IsNullOrEmpty(lnkName) &&
+                            winTitle.IndexOf(lnkName, StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            return lnkKey;
+                        }
+                    }
+                }
+            }
+            return null;
+        }
+
+        private int GetPinnedItemCount()
+        {
+            int count = 0;
+            for (int i = 0; i < _items.Count; i++)
+            {
+                if (_items[i].IsPinned) count++;
+                else break;
+            }
+            return count;
+        }
+
+        private void SyncAppsPanelChildren()
+        {
+            _appsPanel.Children.Clear();
+            int pinnedCount = GetPinnedItemCount();
+            bool showDiv = pinnedCount > 0 && pinnedCount < _items.Count;
+            for (int i = 0; i < _items.Count; i++)
+            {
+                if (showDiv && i == pinnedCount && _pinnedRunDivider != null)
+                    _appsPanel.Children.Add(_pinnedRunDivider);
+                _appsPanel.Children.Add(_items[i].Root);
+            }
+            if (_pinnedRunDivider != null)
+                _pinnedRunDivider.Visibility = showDiv ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        private double GetItemPrimaryOffset(int index, double slotPitch)
+        {
+            int pinnedCount = GetPinnedItemCount();
+            double extra = (pinnedCount > 0 && pinnedCount < _items.Count && index >= pinnedCount) ? PinnedRunDivSpan : 0.0;
+            return index * slotPitch + extra;
+        }
+
+        private int HitTestItemIndexByPrimaryCoord(double primaryCoord, double slotPitch)
+        {
+            if (_items.Count == 0 || primaryCoord < 0) return -1;
+            int pinnedCount = GetPinnedItemCount();
+            bool hasDiv = pinnedCount > 0 && pinnedCount < _items.Count;
+            if (!hasDiv)
+            {
+                int idx = (int)(primaryCoord / slotPitch);
+                return (idx >= 0 && idx < _items.Count) ? idx : -1;
+            }
+            double divStart = pinnedCount * slotPitch;
+            if (primaryCoord < divStart)
+            {
+                int idx = (int)(primaryCoord / slotPitch);
+                return (idx >= 0 && idx < pinnedCount) ? idx : -1;
+            }
+            double divEnd = divStart + PinnedRunDivSpan;
+            if (primaryCoord < divEnd) return -1;
+            int runIdx = pinnedCount + (int)((primaryCoord - divEnd) / slotPitch);
+            return (runIdx >= pinnedCount && runIdx < _items.Count) ? runIdx : -1;
         }
 
         private void AutoScrollActiveItemIntoView()
@@ -2849,7 +4437,7 @@ namespace FrostBar
             _lastAutoScrolledActiveId = activeId;
 
             double slotPitch = _cfg.IconSize + 18.0;
-            double itemStart = activeIdx * slotPitch;
+            double itemStart = GetItemPrimaryOffset(activeIdx, slotPitch);
             double itemEnd = itemStart + slotPitch;
             double curOff = IsVertical ? _appsScroll.VerticalOffset : _appsScroll.HorizontalOffset;
             double viewLen = IsVertical ? _appsScroll.ViewportHeight : _appsScroll.ViewportWidth;
@@ -2878,40 +4466,67 @@ namespace FrostBar
                 Windows = wins
             };
 
-            int slot = _cfg.IconSize + 14;
+            int slotW = _cfg.IconSize + 14;
+            int slotH = IsVertical ? slotW : (int)Math.Round(_cfg.IconSize * 1.76 + 8.0);
+            TranslateTransform shift = new TranslateTransform(0.0, 0.0);
             Grid root = new Grid
             {
-                Width = slot,
-                Height = slot,
+                Width = slotW,
+                Height = slotH,
                 Margin = IsVertical ? new Thickness(0, 2, 0, 2) : new Thickness(2, 0, 2, 0),
                 Cursor = Cursors.Hand,
-                Background = Brushes.Transparent
+                Background = Brushes.Transparent,
+                RenderTransform = shift
             };
 
             Border hoverBg = new Border
             {
                 CornerRadius = new CornerRadius(10),
                 Background = _cfg.IsLightTheme ? Brushes.Black : Brushes.White,
-                Opacity = 0.0
+                Opacity = 0.0,
+                IsHitTestVisible = false
             };
             root.Children.Add(hoverBg);
+
+            ImageSource iconSrc = HighResIconCache.GetIcon(id, exePath, firstHwnd, true);
+
+            // Full glossy glass-floor reflection directly below each icon (matches reference image!
+            // Pre-baked 48x34 gradient bitmap -> ZERO per-frame OpacityMask shader cost!)
+            double reflH = Math.Max(14.0, Math.Round(_cfg.IconSize * 0.68));
+            Image reflImg = new Image
+            {
+                Width = _cfg.IconSize,
+                Height = reflH,
+                Source = HighResIconCache.GetReflection("r:" + id, iconSrc),
+                Stretch = Stretch.Fill,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(0, 4 + _cfg.IconSize + 2, 0, 0),
+                Opacity = 0.90,
+                IsHitTestVisible = false,
+                Visibility = IsVertical ? Visibility.Collapsed : Visibility.Visible
+            };
+            RenderOptions.SetBitmapScalingMode(reflImg, BitmapScalingMode.HighQuality);
+            root.Children.Add(reflImg);
 
             Image img = new Image
             {
                 Width = _cfg.IconSize,
                 Height = _cfg.IconSize,
-                Source = HighResIconCache.GetIcon(id, exePath, firstHwnd, true),
+                Source = iconSrc,
                 HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(0, 0, 0, 3),
-                Effect = new DropShadowEffect { BlurRadius = 6, ShadowDepth = 1.5, Opacity = 0.34, Color = Colors.Black }
+                VerticalAlignment = IsVertical ? VerticalAlignment.Center : VerticalAlignment.Top,
+                Margin = IsVertical ? new Thickness(0) : new Thickness(0, 4, 0, 0),
+                Effect = SharedDockIconShadow
             };
             RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
 
             ScaleTransform sc = new ScaleTransform(1.0, 1.0);
+            RotateTransform rt = new RotateTransform(0.0);
             TranslateTransform tr = new TranslateTransform(0.0, 0.0);
             TransformGroup tg = new TransformGroup();
             tg.Children.Add(sc);
+            tg.Children.Add(rt);
             tg.Children.Add(tr);
             img.RenderTransformOrigin = new Point(0.5, 0.7);
             img.RenderTransform = tg;
@@ -2954,22 +4569,219 @@ namespace FrostBar
             root.Children.Add(multiBadge);
 
             item.Root = root;
+            item.Shift = shift;
             item.HoverBg = hoverBg;
             item.IconImage = img;
             item.IconScale = sc;
             item.IconLift = tr;
+            item.IconTilt = rt;
+            item.ReflectionImage = reflImg;
             item.Indicator = ind;
             item.MultiBadge = multiBadge;
             item.MultiBadgeText = badgeTxt;
 
             UpdateItemIndicator(item);
 
-            root.MouseLeftButtonUp += delegate (object s, MouseButtonEventArgs e)
+            // True drag-to-reorder: captures mouse on stable parent _appsHost so removing/inserting
+            // 'root' inside _appsPanel.Children NEVER drops mouse capture mid-drag!
+            bool pressed = false;
+            bool dragging = false;
+            Point pressWinPt = new Point();
+            Point pressOffsetInSlot = new Point();
+            List<DockItemView> origOrder = null;
+            DispatcherTimer holdTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(220) };
+
+            Func<DockItemView, Point> getSlotCenterWin = delegate (DockItemView target)
             {
+                try
+                {
+                    Point p = target.Root.TranslatePoint(new Point(target.Root.ActualWidth * 0.5, target.Root.ActualHeight * 0.5), this);
+                    return new Point(p.X - (target.Shift != null ? target.Shift.X : 0.0), p.Y - (target.Shift != null ? target.Shift.Y : 0.0));
+                }
+                catch { return new Point(ActualWidth * 0.5, ActualHeight * 0.5); }
+            };
+
+            Action beginDrag = delegate
+            {
+                if (dragging || !pressed || _draggingItem != null || _dragEnding || _isDraggingBar || _resizeEdge != 0) return;
+                dragging = true;
+                _draggingItem = item;
+                holdTimer.Stop();
+                _tip.Hide();
+                _previewDwellTimer.Stop();
+                if (_previewPopup != null && _previewPopup.IsShowingOrOpen) _previewPopup.CloseAnimated();
+                HideHoverOverlay();
+                for (int k = 0; k < _items.Count; k++)
+                {
+                    _items[k].CurrentSpread = 0.0;
+                    if (_items[k].Shift != null) { _items[k].Shift.X = 0.0; _items[k].Shift.Y = 0.0; }
+                }
+                origOrder = new List<DockItemView>(_items);
+
+                Point slotCenter = getSlotCenterWin(item);
+                pressOffsetInSlot = new Point(pressWinPt.X - slotCenter.X, pressWinPt.Y - slotCenter.Y);
+                img.Visibility = Visibility.Hidden;
+                if (reflImg != null) reflImg.Visibility = Visibility.Hidden;
+                hoverBg.Opacity = 0.14;
+                Panel.SetZIndex(root, 100);
+                ShowDragOverlay(item, slotCenter);
+                EnsureRendering();
+
+                StartDragEscWatcher(delegate
+                {
+                    if (!dragging) return;
+                    dragging = false;
+                    pressed = false;
+                    _dragEnding = true;
+                    _activeDockDragMove = null; _activeDockDragUp = null; _activeDockDragLost = null;
+                    _appsHost.ReleaseMouseCapture();
+                    if (origOrder != null)
+                    {
+                        double pitch = _cfg.IconSize + 18.0;
+                        Dictionary<DockItemView, int> beforeIdx = new Dictionary<DockItemView, int>();
+                        for (int i = 0; i < _items.Count; i++) beforeIdx[_items[i]] = i;
+                        _items.Clear();
+                        _items.AddRange(origOrder);
+                        SyncAppsPanelChildren();
+                        _appsPanel.UpdateLayout();
+                        for (int i = 0; i < _items.Count; i++)
+                        {
+                            DockItemView other = _items[i];
+                            if (other != item && beforeIdx.ContainsKey(other) && beforeIdx[other] != i)
+                                FlipNeighbor(other, (beforeIdx[other] - i) * pitch);
+                        }
+                    }
+                    Point backCenter = getSlotCenterWin(item);
+                    AnimateDragOverlayTo(backCenter, delegate { FinishDragVisual(item, root); });
+                });
+            };
+
+            holdTimer.Tick += delegate
+            {
+                holdTimer.Stop();
+                if (pressed && !dragging) beginDrag();
+            };
+
+            Action<MouseEventArgs> onMove = delegate (MouseEventArgs e)
+            {
+                if (!pressed) return;
+                Point curWin = e.GetPosition(this);
+                if (!dragging)
+                {
+                    if ((curWin - pressWinPt).Length >= 6.0) beginDrag();
+                    else return;
+                }
+                if (!dragging) return;
+
+                Point iconCenter = new Point(curWin.X - pressOffsetInSlot.X, curWin.Y - pressOffsetInSlot.Y);
+                SetDragOverlayCenter(iconCenter);
+
+                bool vertNow = IsVertical;
+                double pitch = _cfg.IconSize + 18.0;
+                int curIdx = _items.IndexOf(item);
+                if (curIdx < 0) return;
+
+                int targetIdx = curIdx;
+                double dragAxis = vertNow ? iconCenter.Y : iconCenter.X;
+                for (int i = 0; i < _items.Count; i++)
+                {
+                    if (i == curIdx) continue;
+                    // Keep drag-to-reorder cleanly inside its own zone (Pinned vs Running)
+                    if (_items[i].IsPinned != item.IsPinned) continue;
+                    Point oc = getSlotCenterWin(_items[i]);
+                    double otherAxis = vertNow ? oc.Y : oc.X;
+                    if (i < curIdx && dragAxis < otherAxis + pitch * 0.15)
+                    {
+                        targetIdx = i;
+                        break;
+                    }
+                    if (i > curIdx && dragAxis > otherAxis - pitch * 0.15)
+                    {
+                        targetIdx = i;
+                    }
+                }
+
+                if (targetIdx != curIdx)
+                {
+                    int dir = targetIdx > curIdx ? 1 : -1;
+                    _items.RemoveAt(curIdx);
+                    _items.Insert(targetIdx, item);
+                    int pinnedCount = GetPinnedItemCount();
+                    bool hasDiv = pinnedCount > 0 && pinnedCount < _items.Count;
+                    int childTargetIdx = targetIdx + ((hasDiv && targetIdx >= pinnedCount) ? 1 : 0);
+                    _appsPanel.Children.Remove(root);
+                    _appsPanel.Children.Insert(childTargetIdx, root);
+                    _appsPanel.UpdateLayout();
+
+                    int start = Math.Min(curIdx, targetIdx);
+                    int end = Math.Max(curIdx, targetIdx);
+                    for (int i = start; i <= end; i++)
+                    {
+                        if (_items[i] != item)
+                            FlipNeighbor(_items[i], dir * pitch);
+                    }
+                }
+            };
+
+            Action<MouseButtonEventArgs> onUp = delegate (MouseButtonEventArgs e)
+            {
+                holdTimer.Stop();
+                _activeDockDragMove = null; _activeDockDragUp = null; _activeDockDragLost = null;
+                if (!pressed) return;
+                pressed = false;
+                _appsHost.ReleaseMouseCapture();
                 e.Handled = true;
                 _tip.Hide();
-                HandleItemLeftClick(item);
+
+                if (!dragging)
+                {
+                    TriggerIslandTactilePulse();
+                    HandleItemLeftClick(item);
+                    return;
+                }
+
+                dragging = false;
+                _dragEnding = true;
+                StopDragEscWatcher();
+                Point dropCenter = getSlotCenterWin(item);
+                AnimateDragOverlayTo(dropCenter, delegate
+                {
+                    FinishDragVisual(item, root);
+                    SyncPinnedOrderFromItems();
+                });
             };
+
+            Action onLost = delegate
+            {
+                holdTimer.Stop();
+                _activeDockDragMove = null; _activeDockDragUp = null; _activeDockDragLost = null;
+                if (dragging)
+                {
+                    dragging = false;
+                    pressed = false;
+                    StopDragEscWatcher();
+                    FinishDragVisual(item, root);
+                }
+                else
+                {
+                    pressed = false;
+                }
+            };
+
+            root.MouseLeftButtonDown += delegate (object s, MouseButtonEventArgs e)
+            {
+                if (_draggingItem != null || _dragEnding || _isDraggingBar || _resizeEdge != 0) return;
+                pressed = true;
+                dragging = false;
+                pressWinPt = e.GetPosition(this);
+                _activeDockDragMove = onMove;
+                _activeDockDragUp = onUp;
+                _activeDockDragLost = onLost;
+                _appsHost.CaptureMouse();
+                holdTimer.Start();
+                e.Handled = true;
+            };
+
             root.MouseUp += delegate (object s, MouseButtonEventArgs e)
             {
                 if (e.ChangedButton == MouseButton.Middle)
@@ -2979,6 +4791,10 @@ namespace FrostBar
                     if (item.IsRunning) Native.PostMessage(item.Windows[0].Hwnd, Native.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
                     else LaunchApp(item.ExePath);
                 }
+            };
+            root.MouseRightButtonDown += delegate (object s, MouseButtonEventArgs e)
+            {
+                HideHoverOverlay();
             };
             root.MouseRightButtonUp += delegate (object s, MouseButtonEventArgs e)
             {
@@ -2992,13 +4808,25 @@ namespace FrostBar
 
         private void RebuildAppItemSizes()
         {
-            int slot = _cfg.IconSize + 14;
+            int slotW = _cfg.IconSize + 14;
+            bool vert = IsVertical;
+            int slotH = vert ? slotW : (int)Math.Round(_cfg.IconSize * 1.76 + 8.0);
+            double reflH = Math.Max(14.0, Math.Round(_cfg.IconSize * 0.68));
             for (int i = 0; i < _items.Count; i++)
             {
-                _items[i].Root.Width = slot;
-                _items[i].Root.Height = slot;
+                _items[i].Root.Width = slotW;
+                _items[i].Root.Height = slotH;
                 _items[i].IconImage.Width = _cfg.IconSize;
                 _items[i].IconImage.Height = _cfg.IconSize;
+                _items[i].IconImage.VerticalAlignment = vert ? VerticalAlignment.Center : VerticalAlignment.Top;
+                _items[i].IconImage.Margin = vert ? new Thickness(0) : new Thickness(0, 4, 0, 0);
+                if (_items[i].ReflectionImage != null)
+                {
+                    _items[i].ReflectionImage.Width = _cfg.IconSize;
+                    _items[i].ReflectionImage.Height = reflH;
+                    _items[i].ReflectionImage.Margin = new Thickness(0, 4 + _cfg.IconSize + 2, 0, 0);
+                    _items[i].ReflectionImage.Visibility = vert ? Visibility.Collapsed : Visibility.Visible;
+                }
             }
             UpdateLayout();
         }
@@ -3008,6 +4836,9 @@ namespace FrostBar
             if (item.Indicator == null) return;
             bool light = _cfg.IsLightTheme;
             bool vert = IsVertical;
+            if (item.ReflectionImage != null && item != _draggingItem)
+                item.ReflectionImage.Visibility = vert ? Visibility.Collapsed : Visibility.Visible;
+
             if (vert)
             {
                 item.Indicator.HorizontalAlignment = (_cfg.AnchorMode == BarAnchorMode.RightCenter) ? HorizontalAlignment.Right : HorizontalAlignment.Left;
@@ -3021,10 +4852,12 @@ namespace FrostBar
                 item.Indicator.Margin = new Thickness(0, 0, 0, 1.5);
             }
 
+            // Never draw a boxy rectangle around Dock icons — keep the Liquid Glass surface pure!
+            item.HoverBg.BorderThickness = new Thickness(0);
+
             if (!item.IsRunning)
             {
                 item.Indicator.Visibility = Visibility.Collapsed;
-                item.HoverBg.BorderThickness = new Thickness(0);
             }
             else if (item.IsActive)
             {
@@ -3032,8 +4865,6 @@ namespace FrostBar
                 item.Indicator.Width = vert ? 3.2 : 15;
                 item.Indicator.Height = vert ? 15 : 3.2;
                 item.Indicator.Background = light ? _indActiveLight : _indActiveDark;
-                item.HoverBg.BorderThickness = new Thickness(1);
-                item.HoverBg.BorderBrush = light ? _indRimLight : _indRimDark;
             }
             else
             {
@@ -3041,7 +4872,6 @@ namespace FrostBar
                 item.Indicator.Width = vert ? 3.2 : 5.5;
                 item.Indicator.Height = vert ? 5.5 : 3.2;
                 item.Indicator.Background = light ? _indIdleLight : _indIdleDark;
-                item.HoverBg.BorderThickness = new Thickness(0);
             }
             if (item.MultiBadge != null && item.MultiBadgeText != null)
             {
@@ -3109,6 +4939,8 @@ namespace FrostBar
                         string.Equals(file, "ShellExperienceHost.exe", StringComparison.OrdinalIgnoreCase) ||
                         string.Equals(file, "LockApp.exe", StringComparison.OrdinalIgnoreCase) ||
                         string.Equals(file, "TextInputHost.exe", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(file, "Widgets.exe", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(file, "ShellHost.exe", StringComparison.OrdinalIgnoreCase) ||
                         string.Equals(file, "seelen-ui.exe", StringComparison.OrdinalIgnoreCase))
                         return true;
 
@@ -3170,6 +5002,15 @@ namespace FrostBar
                 CompositionTarget.Rendering -= OnCompositionRendering;
                 _renderingAttached = false;
             }
+            // Safety invariant: if overlay is not visible, no bar icon may ever remain hidden/transparent!
+            if (!_hoverOverlayVisible && _items != null)
+            {
+                for (int i = 0; i < _items.Count; i++)
+                {
+                    if (_items[i] != _draggingItem && _items[i].IconImage != null && _items[i].IconImage.Opacity < 0.99)
+                        _items[i].IconImage.Opacity = 1.0;
+                }
+            }
         }
 
         private void OnCompositionRendering(object sender, EventArgs e)
@@ -3181,69 +5022,154 @@ namespace FrostBar
             bool anyActive = false;
             double lerpHover = 1.0 - Math.Exp(-22.0 * dt);
             double lerpSlide = 1.0 - Math.Exp(-18.0 * dt);
+            double lerpGlide = 1.0 - Math.Exp(-15.0 * dt);
 
-            // 1. App Icons Hover Wave (ZERO heap allocations per frame! Supports Horizontal & Vertical!)
+            // Smoothly decay cursor glide velocity for directional traveling wave propagation
+            _pointerVelApps *= Math.Exp(-11.0 * dt);
+            if (Math.Abs(_pointerVelApps) < 0.15) _pointerVelApps = 0.0;
+            else anyActive = true;
+
+            // Smooth inertial Liquid Glass caustic spotlight gliding across the Dock
+            _spotCurX = StepExp(_spotCurX, _spotTargetX, lerpGlide, 0.001, ref anyActive);
+            _spotCurY = StepExp(_spotCurY, _spotTargetY, lerpGlide, 0.001, ref anyActive);
+            _spotCurAlpha = StepExp(_spotCurAlpha, _spotTargetAlpha, lerpGlide, 0.004, ref anyActive);
+            if (_glass != null) _glass.SetSpotlight(_spotCurX, _spotCurY, _spotCurAlpha > 0.01, _spotCurAlpha);
+
+            // 1. Directional Traveling Wave (从左往右 / 从右往左滚涌波浪线 + 邻图标微让位 + 零方框零掉帧!)
             bool vert = IsVertical;
+            bool topDock = !vert && IsBarInTopHalf();
             double slotPitch = _cfg.IconSize + 18.0;
+            // Lead wave slightly ahead of sweep direction so approaching icons rise first like a real rolling wave!
+            double leadBias = Math.Max(-slotPitch * 0.48, Math.Min(slotPitch * 0.48, _pointerVelApps * 0.032));
+            double waveCenter = _pointerPosInApps + leadBias;
+            bool waveActive = _pointerInBar && !_itemMenuOpen && _draggingItem == null && !_dragEnding
+                && _pointerPosInApps >= -20 && _cfg.HoverEffect != HoverEffectMode.Off;
+
             for (int i = 0; i < _items.Count; i++)
             {
                 DockItemView item = _items[i];
                 double targetScale = 1.0;
                 double targetLift = 0.0;
-                double targetHoverAlpha = item.IsActive ? 0.14 : 0.0;
+                double targetTilt = 0.0;
+                double targetSpread = 0.0;
 
-                if (_pointerInBar && _pointerPosInApps >= -20 && _cfg.HoverEffect != HoverEffectMode.Off)
+                if (waveActive)
                 {
-                    double centerPos = (i + 0.5) * slotPitch;
-                    double dist = Math.Abs(_pointerPosInApps - centerPos);
+                    double centerPos = GetItemPrimaryOffset(i, slotPitch) + slotPitch * 0.5;
+                    double signedDelta = centerPos - waveCenter; // >0 means right of wave crest, <0 means left
+                    double dist = Math.Abs(signedDelta);
 
-                    if (_cfg.HoverEffect == HoverEffectMode.DockWave)
+                    if (_cfg.HoverEffect == HoverEffectMode.DockWave && _cfg.DynamicIsland)
                     {
-                        double radius = slotPitch * 1.85;
+                        double radius = slotPitch * 2.55;
                         if (dist < radius)
                         {
-                            double t = Math.Cos((dist / radius) * (Math.PI * 0.5));
-                            double influence = t * t;
+                            double u = dist / radius; // 0 at crest, 1 at edge
+                            double c = Math.Cos(u * (Math.PI * 0.5));
+                            double influence = c * c;
+                            targetScale = 1.0 + 0.44 * influence;
+                            targetLift = (topDock ? 11.0 : -11.0) * influence;
+
+                            // Natural wave-slope tilt: leading slope & trailing slope lean smoothly with the rolling wave!
+                            double slope = Math.Sin(u * Math.PI) * Math.Sign(signedDelta);
+                            double velBias = Math.Max(-3.5, Math.Min(3.5, _pointerVelApps * 0.008)) * influence;
+                            targetTilt = Math.Max(-6.0, Math.Min(6.0, -slope * 3.8 + velBias));
+
+                            // Subtle liquid wave parting: neighboring icons gently part outward as the crest rolls through!
+                            targetSpread = Math.Sin(u * Math.PI) * Math.Sign(signedDelta) * 5.2;
+                        }
+                    }
+                    else if (_cfg.HoverEffect == HoverEffectMode.DockWave)
+                    {
+                        double radius = slotPitch * 2.1;
+                        if (dist < radius)
+                        {
+                            double u = dist / radius;
+                            double c = Math.Cos(u * (Math.PI * 0.5));
+                            double influence = c * c;
                             targetScale = 1.0 + 0.24 * influence;
-                            targetLift = -3.8 * influence;
-                            if (i == _hoveredAppIndex) targetHoverAlpha = Math.Max(targetHoverAlpha, 0.20);
+                            targetLift = (topDock ? 4.2 : -4.2) * influence;
+                            targetTilt = Math.Max(-4.0, Math.Min(4.0, _pointerVelApps * 0.007)) * influence;
+                            targetSpread = Math.Sin(u * Math.PI) * Math.Sign(signedDelta) * 3.0;
                         }
                     }
                     else if (_cfg.HoverEffect == HoverEffectMode.Subtle && i == _hoveredAppIndex)
                     {
-                        targetScale = 1.09;
-                        targetLift = -2.2;
-                        targetHoverAlpha = 0.18;
+                        targetScale = 1.10;
+                        targetLift = topDock ? 2.6 : -2.6;
                     }
                 }
-                else if (_pointerInBar && i == _hoveredAppIndex)
+
+                // 2nd-order underdamped wave spring -> creates authentic rolling left->right & right->left wave wake!
+                if (_cfg.HoverEffect == HoverEffectMode.DockWave)
                 {
-                    targetHoverAlpha = 0.16;
+                    double aScale = 235.0 * (targetScale - item.CurrentScale) - 15.2 * item.ScaleVel;
+                    item.ScaleVel += aScale * dt;
+                    item.CurrentScale += item.ScaleVel * dt;
+                    if (Math.Abs(targetScale - item.CurrentScale) < 0.0015 && Math.Abs(item.ScaleVel) < 0.015)
+                    {
+                        item.CurrentScale = targetScale;
+                        item.ScaleVel = 0.0;
+                    }
+                    else anyActive = true;
+                    if (item.CurrentScale < 0.94) item.CurrentScale = 0.94;
+
+                    double aLift = 235.0 * (targetLift - item.CurrentLift) - 14.8 * item.LiftVel;
+                    item.LiftVel += aLift * dt;
+                    item.CurrentLift += item.LiftVel * dt;
+                    if (Math.Abs(targetLift - item.CurrentLift) < 0.03 && Math.Abs(item.LiftVel) < 0.25)
+                    {
+                        item.CurrentLift = targetLift;
+                        item.LiftVel = 0.0;
+                    }
+                    else anyActive = true;
+                }
+                else
+                {
+                    item.ScaleVel = 0.0;
+                    item.LiftVel = 0.0;
+                    item.CurrentScale = StepExp(item.CurrentScale, targetScale, lerpHover, 0.002, ref anyActive);
+                    item.CurrentLift = StepExp(item.CurrentLift, targetLift, lerpHover, 0.02, ref anyActive);
                 }
 
-                item.CurrentScale = StepExp(item.CurrentScale, targetScale, lerpHover, 0.002, ref anyActive);
-                item.CurrentLift = StepExp(item.CurrentLift, targetLift, lerpHover, 0.02, ref anyActive);
-                item.CurrentHoverAlpha = StepExp(item.CurrentHoverAlpha, targetHoverAlpha, lerpHover, 0.003, ref anyActive);
+                item.CurrentTilt = StepExp(item.CurrentTilt, targetTilt, lerpGlide, 0.04, ref anyActive);
+                item.CurrentSpread = StepExp(item.CurrentSpread, targetSpread, lerpGlide, 0.04, ref anyActive);
+
+                bool isAtRest = (item.CurrentScale == 1.0 && item.CurrentLift == 0.0 && item.CurrentTilt == 0.0
+                    && item.CurrentSpread == 0.0 && item != _draggingItem);
+                if (isAtRest && item.IsRestSettled) continue;
+                item.IsRestSettled = isAtRest;
 
                 item.IconScale.ScaleX = item.CurrentScale;
                 item.IconScale.ScaleY = item.CurrentScale;
+                if (item.IconTilt != null) item.IconTilt.Angle = item.CurrentTilt;
                 if (vert)
                 {
-                    item.IconLift.X = (_cfg.AnchorMode == BarAnchorMode.LeftCenter) ? -item.CurrentLift : item.CurrentLift;
+                    double liftMag = Math.Abs(item.CurrentLift);
+                    item.IconLift.X = (_cfg.AnchorMode == BarAnchorMode.LeftCenter) ? liftMag : -liftMag;
                     item.IconLift.Y = 0.0;
+                    if (_draggingItem == null && !_dragEnding && item.Shift != null)
+                        item.Shift.Y = item.CurrentSpread;
                 }
                 else
                 {
                     item.IconLift.X = 0.0;
                     item.IconLift.Y = item.CurrentLift;
+                    if (_draggingItem == null && !_dragEnding && item.Shift != null)
+                        item.Shift.X = item.CurrentSpread;
                 }
-                item.HoverBg.Opacity = item.CurrentHoverAlpha;
+                // Pure floating Liquid Glass icons: NO dark/light rectangular box behind icons!
+                double hoverBgOp = (item == _draggingItem) ? 0.14 : 0.0;
+                if (item.HoverBg.Opacity != hoverBgOp) item.HoverBg.Opacity = hoverBgOp;
             }
+
+            UpdateHoverOverlay(vert);
 
             // 2. Start / Desktop Stack / Clean Desktop / This PC / Recycle Bin gentle hover scales
             AnimateSlotScale(_startBtn, _startScale, _startHoverBg, lerpHover, ref anyActive);
             AnimateSlotScale(_stackBtn, _stackScale, _stackHoverBg, lerpHover, ref anyActive);
             AnimateSlotScale(_cleanDeskBtn, _cleanDeskScale, _cleanDeskHoverBg, lerpHover, ref anyActive);
+            AnimateSlotScale(_zonesToggleBtn, _zonesToggleScale, _zonesToggleHoverBg, lerpHover, ref anyActive);
             AnimateSlotScale(_thisPcBtn, _thisPcScale, _thisPcHoverBg, lerpHover, ref anyActive);
             AnimateSlotScale(_recycleBtn, _recycleScale, _recycleHoverBg, lerpHover, ref anyActive);
 
@@ -3265,11 +5191,35 @@ namespace FrostBar
                 }
             }
 
-            // 3. Butter-smooth 144fps Auto-Hide glide (vertical OR horizontal!)
+            // 3. Butter-smooth 144fps Auto-Hide glide (spring overshoot in Dynamic Island mode!)
             double prevHide = _hideProgress;
-            _hideProgress = StepExp(_hideProgress, _targetHideProgress, lerpSlide, 0.002, ref anyActive);
-            if (Math.Abs(_hideProgress - prevHide) > 0.0005)
+            if (_cfg.DynamicIsland)
             {
+                double acc = 155.0 * (_targetHideProgress - _hideProgress) - 16.5 * _hideVel;
+                _hideVel += acc * dt;
+                _hideProgress += _hideVel * dt;
+                if (Math.Abs(_targetHideProgress - _hideProgress) < 0.0015 && Math.Abs(_hideVel) < 0.02)
+                {
+                    _hideProgress = _targetHideProgress;
+                    _hideVel = 0.0;
+                }
+                else
+                {
+                    anyActive = true;
+                }
+                if (_hideProgress < -0.04) _hideProgress = -0.04;
+                if (_hideProgress > 1.04) _hideProgress = 1.04;
+            }
+            else
+            {
+                _hideVel = 0.0;
+                _hideProgress = StepExp(_hideProgress, _targetHideProgress, lerpSlide, 0.002, ref anyActive);
+            }
+
+            bool hideMoving = Math.Abs(_hideProgress - prevHide) > 0.0005;
+            if (hideMoving)
+            {
+                _glass.BeginFastMove();
                 if (_catPet != null)
                 {
                     _catPet.Stage.Opacity = Math.Max(0.0, 1.0 - _hideProgress * 1.5);
@@ -3300,19 +5250,312 @@ namespace FrostBar
                     }
                 }
             }
+            else if (_hideProgress == _targetHideProgress && !_isDraggingBar && _resizeEdge == 0)
+            {
+                _glass.EndFastMove(Left, Top);
+            }
+
+            // 4. Pure-GPU Dynamic Island elastic bar morph (zero Window resize / zero UpdateLayout churn!)
+            if (_islandSpringActive && _glassScale != null)
+            {
+                double ax = 230.0 * (1.0 - _islandScaleX) - 18.5 * _islandVelX;
+                double ay = 230.0 * (1.0 - _islandScaleY) - 18.5 * _islandVelY;
+                _islandVelX += ax * dt;
+                _islandVelY += ay * dt;
+                _islandScaleX += _islandVelX * dt;
+                _islandScaleY += _islandVelY * dt;
+
+                bool settled = Math.Abs(1.0 - _islandScaleX) < 0.0008 && Math.Abs(_islandVelX) < 0.015
+                            && Math.Abs(1.0 - _islandScaleY) < 0.0008 && Math.Abs(_islandVelY) < 0.015;
+                if (settled)
+                {
+                    _islandScaleX = 1.0;
+                    _islandScaleY = 1.0;
+                    _islandVelX = 0.0;
+                    _islandVelY = 0.0;
+                    _islandSpringActive = false;
+                }
+                else
+                {
+                    anyActive = true;
+                }
+                _glassScale.ScaleX = _islandScaleX;
+                _glassScale.ScaleY = _islandScaleY;
+            }
 
             if (!anyActive) DetachRendering();
+        }
+
+        private HoverIconOverlay EnsureHoverOverlay()
+        {
+            if (_hoverOverlay == null)
+                _hoverOverlay = new HoverIconOverlay();
+            return _hoverOverlay;
+        }
+
+        private void HideHoverOverlay()
+        {
+            if (_items != null)
+            {
+                for (int i = 0; i < _items.Count; i++)
+                {
+                    if (_items[i].IconImage != null && _items[i].IconImage.Opacity < 0.99)
+                        _items[i].IconImage.Opacity = 1.0;
+                }
+            }
+            if (_hoverOverlay != null && _hoverOverlayVisible)
+            {
+                _hoverOverlay.HideUnusedSlotsFrom(0);
+                _hoverOverlay.Hide();
+                _hoverOverlayVisible = false;
+            }
+        }
+
+        private void UpdateHoverOverlay(bool vert)
+        {
+            bool allowOverlay = _cfg.DynamicIsland && _cfg.HoverEffect == HoverEffectMode.DockWave
+                && !_itemMenuOpen && _draggingItem == null && !_dragEnding && !_isDraggingBar && _resizeEdge == 0
+                && _hideProgress < 0.05 && !_cfg.OrbMode && !_fullscreenHidden
+                && !IsAnyPopupOpen(false);
+
+            bool anyExpanded = false;
+            if (allowOverlay)
+            {
+                for (int i = 0; i < _items.Count; i++)
+                {
+                    if (_items[i].CurrentScale > 1.015 || Math.Abs(_items[i].CurrentLift) > 0.35)
+                    {
+                        anyExpanded = true;
+                        break;
+                    }
+                }
+            }
+
+            if (!anyExpanded)
+            {
+                HideHoverOverlay();
+                return;
+            }
+
+            HoverIconOverlay ov = EnsureHoverOverlay();
+            bool leftDock = vert && _cfg.AnchorMode == BarAnchorMode.LeftCenter;
+            bool rightDock = vert && _cfg.AnchorMode == BarAnchorMode.RightCenter;
+            bool topDock = !vert && IsBarInTopHalf();
+
+            // Expand overlay generously ONLY on the outward direction away from the screen edge
+            double padL = rightDock ? 36.0 : (vert ? 8.0 : 12.0);
+            double padR = leftDock ? 36.0 : (vert ? 8.0 : 12.0);
+            double padT = (!vert && !topDock) ? 36.0 : 8.0;
+            double padB = (!vert && topDock) ? 36.0 : 8.0;
+
+            ov.UpdateBounds(Left - padL, Top - padT, ActualWidth + padL + padR, ActualHeight + padT + padB);
+            if (!_hoverOverlayVisible)
+            {
+                ov.Show();
+                _hoverOverlayVisible = true;
+            }
+
+            int slot = _cfg.IconSize + 14;
+            double slotPitch = _cfg.IconSize + 18.0;
+            Point origin = vert
+                ? (leftDock ? new Point(0.3, 0.5) : new Point(0.7, 0.5))
+                : (topDock ? new Point(0.5, 0.3) : new Point(0.5, 0.7));
+
+            // Compute _appsPanel -> Window origin & scroll viewport ONCE per frame (0 per-icon TranslatePoint tree walks!)
+            Point panelOrigin;
+            double scrollOff = vert ? _appsScroll.VerticalOffset : _appsScroll.HorizontalOffset;
+            double viewSpan = vert ? _appsScroll.ActualHeight : _appsScroll.ActualWidth;
+            try { panelOrigin = _appsPanel.TranslatePoint(new Point(0, 0), this); }
+            catch { HideHoverOverlay(); return; }
+
+            double imgPadCenter = (slot - _cfg.IconSize) / 2.0;
+
+            for (int i = 0; i < _items.Count; i++)
+            {
+                DockItemView item = _items[i];
+                bool showInOverlay = (item.CurrentScale > 1.015 || Math.Abs(item.CurrentLift) > 0.35);
+                if (!showInOverlay)
+                {
+                    ov.HideSlot(i);
+                    if (item.IconImage != null && item.IconImage.Opacity < 0.99)
+                        item.IconImage.Opacity = 1.0;
+                    continue;
+                }
+
+                double primaryOff = GetItemPrimaryOffset(i, slotPitch);
+                double centerInView = (primaryOff + slotPitch * 0.5) - scrollOff;
+                if (centerInView < 0 || centerInView > viewSpan)
+                {
+                    ov.HideSlot(i);
+                    if (item.IconImage != null && item.IconImage.Opacity < 0.99) item.IconImage.Opacity = 1.0;
+                    continue;
+                }
+
+                // Keep Canvas.Left/Top pinned at static slot base and apply CurrentSpread purely via GPU TranslateTransform!
+                double baseX = vert
+                    ? (panelOrigin.X + imgPadCenter + padL)
+                    : (panelOrigin.X + primaryOff + 2.0 + imgPadCenter + padL);
+                double baseY = vert
+                    ? (panelOrigin.Y + primaryOff + 2.0 + imgPadCenter + padT)
+                    : (panelOrigin.Y + 4.0 + padT);
+
+                double liftX = vert ? (leftDock ? Math.Abs(item.CurrentLift) : -Math.Abs(item.CurrentLift)) : item.CurrentSpread;
+                double liftY = vert ? item.CurrentSpread : item.CurrentLift;
+
+                ov.UpdateSlotFast(i, item.IconImage.Source, _cfg.IconSize, origin,
+                    baseX, baseY, item.CurrentScale, item.CurrentTilt, liftX, liftY);
+
+                // Hide the underlying bar icon while mirrored to eliminate double-ghosting!
+                if (item.IconImage != null && item.IconImage.Opacity > 0.01)
+                    item.IconImage.Opacity = 0.0;
+            }
+            ov.HideUnusedSlotsFrom(_items.Count);
+            if (_items.Count + 4 < 64) ov.TrimSlots(Math.Max(_items.Count + 4, 12));
+        }
+
+        private void ShowDragOverlay(DockItemView item, Point centerWin)
+        {
+            if (_dragOverlay == null) _dragOverlay = new HoverIconOverlay();
+            _dragOverlay.UpdateBounds(Left - 46.0, Top - 46.0, ActualWidth + 92.0, ActualHeight + 92.0);
+            ScaleTransform sc;
+            TranslateTransform lift;
+            Image img = _dragOverlay.GetSlot(0, out sc, out lift);
+            img.BeginAnimation(Canvas.LeftProperty, null);
+            img.BeginAnimation(Canvas.TopProperty, null);
+            sc.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+            sc.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+            img.RenderTransformOrigin = new Point(0.5, 0.5);
+            img.Effect = HoverIconOverlay.SharedShadow;
+            img.Source = item.IconImage.Source;
+            img.Width = _cfg.IconSize;
+            img.Height = _cfg.IconSize;
+            sc.ScaleX = 1.12;
+            sc.ScaleY = 1.12;
+            lift.X = 0.0;
+            lift.Y = 0.0;
+            _dragOverlayImg = img;
+            _dragOverlayScale = sc;
+            SetDragOverlayCenter(centerWin);
+            img.Visibility = Visibility.Visible;
+            if (!_dragOverlayVisible)
+            {
+                _dragOverlay.Show();
+                _dragOverlayVisible = true;
+            }
+        }
+
+        private void SetDragOverlayCenter(Point centerWin)
+        {
+            if (_dragOverlayImg == null) return;
+            Canvas.SetLeft(_dragOverlayImg, centerWin.X + 46.0 - _cfg.IconSize * 0.5);
+            Canvas.SetTop(_dragOverlayImg, centerWin.Y + 46.0 - _cfg.IconSize * 0.5);
+        }
+
+        private void AnimateDragOverlayTo(Point centerWin, Action onDone)
+        {
+            if (_dragOverlayImg == null || _dragOverlayScale == null)
+            {
+                if (onDone != null) onDone();
+                return;
+            }
+            double targetL = centerWin.X + 46.0 - _cfg.IconSize * 0.5;
+            double targetT = centerWin.Y + 46.0 - _cfg.IconSize * 0.5;
+            TimeSpan dur = TimeSpan.FromMilliseconds(165);
+            CubicEase ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+
+            DoubleAnimation ax = new DoubleAnimation(targetL, dur) { EasingFunction = ease };
+            ax.Completed += delegate { if (onDone != null) onDone(); };
+            _dragOverlayImg.BeginAnimation(Canvas.LeftProperty, ax);
+            _dragOverlayImg.BeginAnimation(Canvas.TopProperty, new DoubleAnimation(targetT, dur) { EasingFunction = ease });
+            _dragOverlayScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(1.0, dur) { EasingFunction = ease });
+            _dragOverlayScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(1.0, dur) { EasingFunction = ease });
+        }
+
+        private void HideDragOverlay()
+        {
+            if (_dragOverlay != null && _dragOverlayVisible)
+            {
+                if (_dragOverlayImg != null)
+                {
+                    _dragOverlayImg.BeginAnimation(Canvas.LeftProperty, null);
+                    _dragOverlayImg.BeginAnimation(Canvas.TopProperty, null);
+                    _dragOverlayImg.Visibility = Visibility.Collapsed;
+                }
+                _dragOverlay.Hide();
+                _dragOverlayVisible = false;
+            }
+        }
+
+        private void FinishDragVisual(DockItemView item, Grid root)
+        {
+            HideDragOverlay();
+            if (item != null && item.IconImage != null)
+            {
+                item.IconImage.Visibility = Visibility.Visible;
+                item.IconImage.Opacity = 1.0;
+            }
+            if (item != null && item.ReflectionImage != null)
+                item.ReflectionImage.Visibility = IsVertical ? Visibility.Collapsed : Visibility.Visible;
+            if (item != null && item.HoverBg != null)
+                item.HoverBg.Opacity = 0.0;
+            if (root != null) Panel.SetZIndex(root, 0);
+            if (_draggingItem == item) _draggingItem = null;
+            _dragEnding = false;
+            EnsureRendering();
+        }
+
+        private void FlipNeighbor(DockItemView neighbor, double deltaAxis)
+        {
+            if (neighbor == null || neighbor.Shift == null) return;
+            bool vert = IsVertical;
+            DependencyProperty prop = vert ? TranslateTransform.YProperty : TranslateTransform.XProperty;
+            double cur = vert ? neighbor.Shift.Y : neighbor.Shift.X;
+            neighbor.Shift.BeginAnimation(prop, null);
+            if (vert) neighbor.Shift.Y = cur + deltaAxis;
+            else neighbor.Shift.X = cur + deltaAxis;
+            DoubleAnimation glide = new DoubleAnimation(0.0, TimeSpan.FromMilliseconds(185))
+            {
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+            };
+            neighbor.Shift.BeginAnimation(prop, glide);
+        }
+
+        private void StartDragEscWatcher(Action onEsc)
+        {
+            StopDragEscWatcher();
+            _dragCancelAction = onEsc;
+            _dragEscTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(60) };
+            _dragEscTimer.Tick += delegate
+            {
+                if ((Native.GetAsyncKeyState(Native.VK_ESCAPE) & 0x8000) != 0)
+                {
+                    Action cancel = _dragCancelAction;
+                    StopDragEscWatcher();
+                    if (cancel != null) cancel();
+                }
+            };
+            _dragEscTimer.Start();
+        }
+
+        private void StopDragEscWatcher()
+        {
+            if (_dragEscTimer != null)
+            {
+                _dragEscTimer.Stop();
+                _dragEscTimer = null;
+            }
+            _dragCancelAction = null;
         }
 
         private void AnimateSlotScale(Grid btn, ScaleTransform st, Border hoverBg, double lerp, ref bool anyActive)
         {
             bool over = btn.IsMouseOver;
-            double target = over ? 1.12 : 1.0;
+            double target = over ? 1.15 : 1.0;
             double next = StepExp(st.ScaleX, target, lerp, 0.002, ref anyActive);
             st.ScaleX = next;
             st.ScaleY = next;
-            hoverBg.Background = _cfg.IsLightTheme ? Brushes.Black : Brushes.White;
-            hoverBg.Opacity = over ? 0.18 : 0.0;
+            // Keep Liquid Glass action icons crisp & frameless (no rectangular hover box!)
+            hoverBg.Opacity = 0.0;
         }
 
         private double StepExp(double current, double target, double factor, double eps, ref bool moving)
@@ -3336,7 +5579,22 @@ namespace FrostBar
             if (_userHidden || _cfg.OrbMode) return;
             if (IsAnyPopupOpen(true))
             {
-                if (_targetHideProgress != 0.0) { _targetHideProgress = 0.0; EnsureRendering(); }
+                // When Settings, Desktop Stack, or ANY Dock right-click ContextMenu is open,
+                // ALWAYS keep the Dock visible so moving the mouse onto menu items never hides the bar!
+                bool forceKeepVisible = _itemMenuOpen || _openBarContextMenus > 0
+                    || (_settingsPopup != null && _settingsPopup.IsShowingOrOpen)
+                    || (_desktopStackPopup != null && _desktopStackPopup.IsShowingOrOpen);
+                if (forceKeepVisible)
+                {
+                    _lastMouseSeen = DateTime.Now;
+                    if (_targetHideProgress != 0.0) { _targetHideProgress = 0.0; EnsureRendering(); }
+                }
+                else if (_targetHideProgress < 0.5 && _hideProgress < 0.5)
+                {
+                    // If the Dock was already hidden (e.g. pressing Win key while hidden), keep it hidden
+                    // so it never slides up and slices across the Start Menu!
+                    _lastMouseSeen = DateTime.Now;
+                }
                 return;
             }
 
@@ -3362,43 +5620,95 @@ namespace FrostBar
             double visBottom = GetVisibleWindowTopDip() + ActualHeight - _glass.Margin.Bottom;
 
             bool atEdgeTrigger;
+            bool inBridgeCorridor;
             if (_cfg.AnchorMode == BarAnchorMode.LeftCenter)
-                atEdgeTrigger = (cx <= 4 && cy >= visTop - 40 && cy <= visBottom + 40);
-            else if (_cfg.AnchorMode == BarAnchorMode.RightCenter)
-                atEdgeTrigger = (cx >= scrW - 4 && cy >= visTop - 40 && cy <= visBottom + 40);
-            else if (IsBarInTopHalf())
-                atEdgeTrigger = (cy <= 4 && cx >= innerLeft - 40 && cx <= innerRight + 40);
-            else
-                atEdgeTrigger = (cy >= scrH - 4 && cx >= innerLeft - 40 && cx <= innerRight + 40);
-
-            bool currentlyHidden = (_hideProgress > 0.35 || _targetHideProgress > 0.5);
-            // CRITICAL: Once hidden, ONLY touching the actual 4px screen edge pops the bar back out!
-            // While visible, keeping the cursor over the bar keeps it open smoothly.
-            bool inVisibleBar = !currentlyHidden &&
-                (_pointerInBar || (cx >= innerLeft - 10 && cx <= innerRight + 10 && cy >= visTop - 6 && cy <= visBottom + 6));
-
-            if (atEdgeTrigger || inVisibleBar)
             {
+                atEdgeTrigger = (cx <= 6 && cy >= visTop - 80 && cy <= visBottom + 80);
+                inBridgeCorridor = (cx <= innerRight + 16 && cy >= visTop - 90 && cy <= visBottom + 90);
+            }
+            else if (_cfg.AnchorMode == BarAnchorMode.RightCenter)
+            {
+                atEdgeTrigger = (cx >= scrW - 6 && cy >= visTop - 80 && cy <= visBottom + 80);
+                inBridgeCorridor = (cx >= innerLeft - 16 && cy >= visTop - 90 && cy <= visBottom + 90);
+            }
+            else if (IsBarInTopHalf())
+            {
+                atEdgeTrigger = (cy <= 6 && cx >= innerLeft - 80 && cx <= innerRight + 80);
+                inBridgeCorridor = (cy <= visBottom + 16 && cx >= innerLeft - 90 && cx <= innerRight + 90);
+            }
+            else
+            {
+                atEdgeTrigger = (cy >= scrH - 6 && cx >= innerLeft - 80 && cx <= innerRight + 80);
+                inBridgeCorridor = (cy >= visTop - 16 && cx >= innerLeft - 90 && cx <= innerRight + 90);
+            }
+
+            bool targetingHide = (_targetHideProgress > 0.5);
+            bool inBarRect = _pointerInBar ||
+                (cx >= innerLeft - 12 && cx <= innerRight + 12 && cy >= visTop - 8 && cy <= visBottom + 8);
+            // CRITICAL: Once hidden, ONLY touching the screen edge pops the bar back out!
+            // While visible, keeping the cursor over the bar keeps it open smoothly.
+            bool inVisibleBar = !targetingHide && (_pointerInBar || (_hideProgress < 0.35 && inBarRect));
+
+            if (atEdgeTrigger)
+            {
+                if (!inVisibleBar && (targetingHide || _hideProgress > 0.15 || _awaitingBarArrival))
+                {
+                    // Dock may float well above/away from the screen edge: hold it open while the
+                    // user moves the cursor across the gap from the screen edge to the floating bar.
+                    _awaitingBarArrival = true;
+                    _edgeRevealGraceUntilUtc = DateTime.UtcNow.AddMilliseconds(2500);
+                }
+                else if (inVisibleBar)
+                {
+                    _awaitingBarArrival = false;
+                    _edgeRevealGraceUntilUtc = DateTime.MinValue;
+                }
                 _lastMouseSeen = DateTime.Now;
                 if (_targetHideProgress != 0.0) { _targetHideProgress = 0.0; EnsureRendering(); }
                 return;
             }
 
+            if (inVisibleBar)
+            {
+                // Cursor reached the floating bar itself: hand off from arrival bridge to normal hover.
+                _awaitingBarArrival = false;
+                _edgeRevealGraceUntilUtc = DateTime.MinValue;
+                _lastMouseSeen = DateTime.Now;
+                if (_targetHideProgress != 0.0) { _targetHideProgress = 0.0; EnsureRendering(); }
+                return;
+            }
+
+            if (_awaitingBarArrival && !targetingHide)
+            {
+                if (inBridgeCorridor && DateTime.UtcNow < _edgeRevealGraceUntilUtc)
+                {
+                    _lastMouseSeen = DateTime.Now;
+                    return;
+                }
+                _awaitingBarArrival = false;
+                _edgeRevealGraceUntilUtc = DateTime.MinValue;
+            }
+
             bool shouldHide = false;
             if (_cfg.AutoHide == AutoHideMode.Always)
             {
-                shouldHide = currentlyHidden || (DateTime.Now - _lastMouseSeen).TotalMilliseconds > 400;
+                shouldHide = targetingHide || (DateTime.Now - _lastMouseSeen).TotalMilliseconds > 400;
             }
             else if (_cfg.AutoHide == AutoHideMode.Smart)
             {
                 bool anyOverlap = IsAnyWindowOverlappingBar();
-                shouldHide = anyOverlap && (currentlyHidden || (DateTime.Now - _lastMouseSeen).TotalMilliseconds > 400);
+                shouldHide = anyOverlap && (targetingHide || (DateTime.Now - _lastMouseSeen).TotalMilliseconds > 400);
             }
 
             double nextTarget = shouldHide ? 1.0 : 0.0;
             if (nextTarget != _targetHideProgress)
             {
-                if (shouldHide) _tip.Hide();
+                if (shouldHide)
+                {
+                    _awaitingBarArrival = false;
+                    _edgeRevealGraceUntilUtc = DateTime.MinValue;
+                    _tip.Hide();
+                }
                 _targetHideProgress = nextTarget;
                 EnsureRendering();
             }
@@ -3428,6 +5738,12 @@ namespace FrostBar
             double barRightPx = (visLeftDip + ActualWidth - FrostedGlassHost.ShadowPad) * sx;
 
             uint selfPid = (uint)Process.GetCurrentProcess().Id;
+            IntPtr barMonitor = (_hwnd != IntPtr.Zero) ? Native.MonitorFromWindow(_hwnd, Native.MONITOR_DEFAULTTONEAREST) : IntPtr.Zero;
+            Native.MONITORINFO barMi = new Native.MONITORINFO();
+            barMi.cbSize = System.Runtime.InteropServices.Marshal.SizeOf(typeof(Native.MONITORINFO));
+            bool hasBarMi = (barMonitor != IntPtr.Zero && Native.GetMonitorInfo(barMonitor, ref barMi));
+            double monW = hasBarMi ? Math.Max(1.0, barMi.rcMonitor.Right - barMi.rcMonitor.Left) : (SystemParameters.PrimaryScreenWidth * sx);
+            double monH = hasBarMi ? Math.Max(1.0, barMi.rcMonitor.Bottom - barMi.rcMonitor.Top) : (SystemParameters.PrimaryScreenHeight * sy);
             bool overlapped = false;
 
             Native.EnumWindows(delegate (IntPtr hwnd, IntPtr lParam)
@@ -3454,6 +5770,14 @@ namespace FrostBar
                     c == "Windows.UI.Core.CoreWindow" || c == "EdgeUiInputTopWndClass")
                     return true;
 
+                // Only check windows on the same monitor as FrostBar
+                if (barMonitor != IntPtr.Zero)
+                {
+                    IntPtr winMon = Native.MonitorFromWindow(hwnd, Native.MONITOR_DEFAULTTONEAREST);
+                    if (winMon != IntPtr.Zero && winMon != barMonitor) return true;
+                }
+
+                // ANY maximized window immediately hides the Dock!
                 if (Native.IsZoomed(hwnd))
                 {
                     overlapped = true;
@@ -3463,8 +5787,13 @@ namespace FrostBar
                 Native.RECT r;
                 if (Native.GetWindowRect(hwnd, out r))
                 {
-                    if ((r.Right - r.Left) > 80 && (r.Bottom - r.Top) > 60 &&
-                        r.Bottom > barTopPx && r.Top < barBottomPx && r.Right > barLeftPx && r.Left < barRightPx)
+                    int rw = r.Right - r.Left;
+                    int rh = r.Bottom - r.Top;
+                    // Also catch borderless maximized/enlarged apps (Chrome/Electron/Video/Games) or any overlap with bar!
+                    bool looksMaximized = (rw >= monW * 0.92 && rh >= monH * 0.88);
+                    bool hitsBar = (rw > 80 && rh > 60 &&
+                        r.Bottom > barTopPx && r.Top < barBottomPx && r.Right > barLeftPx && r.Left < barRightPx);
+                    if (looksMaximized || hitsBar)
                     {
                         overlapped = true;
                         return false;
@@ -3501,6 +5830,8 @@ namespace FrostBar
             if (edge != 0)
             {
                 _resizeEdge = edge;
+                SnapIslandSpring();
+                HideHoverOverlay();
                 _tip.Hide();
                 CloseAllPopups();
                 _resizeStartWidth = _glass.ActualWidth;
@@ -3517,6 +5848,7 @@ namespace FrostBar
                 double sx = (ps != null && ps.CompositionTarget != null) ? ps.CompositionTarget.TransformToDevice.M11 : 1.0;
                 double sy = (ps != null && ps.CompositionTarget != null) ? ps.CompositionTarget.TransformToDevice.M22 : 1.0;
                 _dragStartScreenDip = new Point(pt.X / sx, pt.Y / sy);
+                _glass.BeginFastMove();
                 CaptureMouse();
                 e.Handled = true;
                 return;
@@ -3526,13 +5858,16 @@ namespace FrostBar
             // 2. Otherwise allow dragging from the drag grip OR any empty padding space on the bar
             bool onGrip = _dragGrip.IsMouseOver;
             bool onInteractiveChild = _startBtn.IsMouseOver || _appsPanel.IsMouseOver || _stackBtn.IsMouseOver ||
-                _cleanDeskBtn.IsMouseOver || _thisPcBtn.IsMouseOver || _recycleBtn.IsMouseOver || _trayBtn.IsMouseOver || _imeBtn.IsMouseOver || _wifiBtn.IsMouseOver || _volBtn.IsMouseOver ||
+                _cleanDeskBtn.IsMouseOver || _zonesToggleBtn.IsMouseOver || _thisPcBtn.IsMouseOver || _recycleBtn.IsMouseOver || _trayBtn.IsMouseOver || _imeBtn.IsMouseOver || _wifiBtn.IsMouseOver || _volBtn.IsMouseOver ||
+                _weatherDockBtn.IsMouseOver || _pomoDockBtn.IsMouseOver ||
                 _clockBtn.IsMouseOver || _orbBtn.IsMouseOver || _gearBtn.IsMouseOver || _desktopBtn.IsMouseOver ||
                 (_catPet != null && _catPet.Stage.IsMouseOver);
 
             if (!onGrip && onInteractiveChild) return;
 
             _isDraggingBar = true;
+            SnapIslandSpring();
+            HideHoverOverlay();
             _tip.Hide();
             CloseAllPopups();
             _dragStartLeft = Left;
@@ -3543,6 +5878,7 @@ namespace FrostBar
             double sx2 = (ps2 != null && ps2.CompositionTarget != null) ? ps2.CompositionTarget.TransformToDevice.M11 : 1.0;
             double sy2 = (ps2 != null && ps2.CompositionTarget != null) ? ps2.CompositionTarget.TransformToDevice.M22 : 1.0;
             _dragStartScreenDip = new Point(pt2.X / sx2, pt2.Y / sy2);
+            _glass.BeginFastMove();
             CaptureMouse();
             e.Handled = true;
         }
@@ -3560,6 +5896,7 @@ namespace FrostBar
                     _cfg.CustomTop = Top;
                 }
                 _cfg.Save();
+                _glass.EndFastMove(Left, Top);
                 PositionBar();
                 e.Handled = true;
                 return;
@@ -3623,6 +5960,7 @@ namespace FrostBar
                 RebuildAppItemSizes();
             }
             PositionBar();
+            _glass.EndFastMove(Left, Top);
             e.Handled = true;
         }
 
@@ -3777,11 +6115,19 @@ namespace FrostBar
             else if (hoverEdge == 3 || hoverEdge == 4) Cursor = Cursors.SizeNS;
             else Cursor = Cursors.Arrow;
 
-            // Update optical cursor-following glass spotlight
+            // Update smooth inertial Liquid Glass cursor caustic spotlight target
             if (_glass.ActualWidth > 0 && _glass.ActualHeight > 0 && pGlass.Y >= 0)
-                _glass.SetSpotlight(pGlass.X / _glass.ActualWidth, pGlass.Y / _glass.ActualHeight, true);
+            {
+                _spotTargetX = pGlass.X / _glass.ActualWidth;
+                _spotTargetY = pGlass.Y / _glass.ActualHeight;
+                _spotTargetAlpha = 1.0;
+            }
             else
-                _glass.SetSpotlight(0.5, 0.5, false);
+            {
+                _spotTargetAlpha = 0.0;
+            }
+
+            if (_draggingItem != null) return;
 
             Point pView = e.GetPosition(_appsScroll);
             Point pApps = e.GetPosition(_appsPanel);
@@ -3789,10 +6135,15 @@ namespace FrostBar
             if (insideViewport && pApps.X >= 0 && pApps.X <= _appsPanel.ActualWidth && pApps.Y >= 0 && pApps.Y <= _appsPanel.ActualHeight)
             {
                 double primaryCoord = IsVertical ? pApps.Y : pApps.X;
+                if (_prevPointerPosInApps > -9000)
+                {
+                    double delta = primaryCoord - _prevPointerPosInApps;
+                    _pointerVelApps = Math.Max(-900.0, Math.Min(900.0, _pointerVelApps * 0.45 + delta * 18.0));
+                }
+                _prevPointerPosInApps = primaryCoord;
                 _pointerPosInApps = primaryCoord;
                 double slotPitch = _cfg.IconSize + 18.0;
-                int idx = (int)(primaryCoord / slotPitch);
-                if (idx < 0 || idx >= _items.Count) idx = -1;
+                int idx = HitTestItemIndexByPrimaryCoord(primaryCoord, slotPitch);
                 if (idx != _hoveredAppIndex)
                 {
                     _hoveredAppIndex = idx;
@@ -3811,25 +6162,20 @@ namespace FrostBar
                             else
                             {
                                 if (_previewPopup != null) _previewPopup.CancelDelayedClose();
-                                if (_previewPopup != null && _previewPopup.IsShowingOrOpen)
-                                {
-                                    // Switch preview instantly when gliding between running apps!
-                                    _previewDwellTimer.Stop();
-                                    _tip.Hide();
-                                    _previewPopup.ShowForItem(item, BuildPopupAnchor(item.Root), false);
-                                }
-                                else
-                                {
-                                    _previewDwellTimer.Stop();
-                                    _previewDwellTimer.Start();
-                                }
+                                // Debounce preview switching (75ms when already open, 175ms on first open) so
+                                // gliding rapidly across running apps NEVER stalls the wave animation!
+                                _previewDwellTimer.Stop();
+                                _previewDwellTimer.Interval = (_previewPopup != null && _previewPopup.IsShowingOrOpen)
+                                    ? TimeSpan.FromMilliseconds(75)
+                                    : TimeSpan.FromMilliseconds(175);
+                                _previewDwellTimer.Start();
                             }
                         }
                         else
                         {
                             _previewDwellTimer.Stop();
                             if (_previewPopup != null && _previewPopup.IsShowingOrOpen) _previewPopup.ScheduleDelayedClose();
-                            ShowControlTip("app:" + item.Id, item.DisplayName, item.Root);
+                            ShowHoverTipDebounced("app:" + item.Id, item.DisplayName, item.Root);
                         }
                     }
                     else
@@ -3858,21 +6204,51 @@ namespace FrostBar
         {
             _pointerInBar = false;
             _pointerPosInApps = -9999;
+            _prevPointerPosInApps = -9999;
             _hoveredAppIndex = -1;
             _pendingPreviewIndex = -1;
             _lastTipKey = null;
+            if (_tipDwellTimer != null) _tipDwellTimer.Stop();
             _previewDwellTimer.Stop();
             if (_previewPopup != null && _previewPopup.IsShowingOrOpen) _previewPopup.ScheduleDelayedClose();
             if (_resizeEdge == 0) Cursor = Cursors.Arrow;
-            _glass.SetSpotlight(0.5, 0.5, false);
+            _spotTargetAlpha = 0.0;
             _tip.Hide();
             EnsureRendering();
         }
 
-        private void ShowControlTip(string key, string text, FrameworkElement target)
+        private DispatcherTimer _tipDwellTimer;
+        private string _pendingTipKey;
+        private string _pendingTipText;
+        private FrameworkElement _pendingTipTarget;
+
+        private void ShowHoverTipDebounced(string key, string text, FrameworkElement target)
         {
             if (_lastTipKey == key && _tip.IsVisible) return;
+            _pendingTipKey = key;
+            _pendingTipText = text;
+            _pendingTipTarget = target;
+            if (_tipDwellTimer == null)
+            {
+                _tipDwellTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(65) };
+                _tipDwellTimer.Tick += delegate
+                {
+                    _tipDwellTimer.Stop();
+                    if (!_pointerInBar || _fullscreenHidden || _draggingItem != null) return;
+                    if (!string.IsNullOrEmpty(_pendingTipText))
+                        ShowControlTip(_pendingTipKey, _pendingTipText, _pendingTipTarget);
+                };
+            }
+            _tipDwellTimer.Stop();
+            _tipDwellTimer.Start();
+        }
+
+        private void ShowControlTip(string key, string text, FrameworkElement target)
+        {
+            if (_tipDwellTimer != null) _tipDwellTimer.Stop();
+            if (_lastTipKey == key && _tip.IsVisible) return;
             _lastTipKey = key;
+            _tip.IslandEnabled = _cfg.DynamicIsland;
             _tip.ShowAt(text, BuildPopupAnchor(target), _cfg.IsLightTheme);
         }
 
@@ -3880,8 +6256,26 @@ namespace FrostBar
         {
             e.Handled = true;
             _tip.Hide();
+            _lastMouseSeen = DateTime.Now;
+            if (_targetHideProgress != 0.0) { _targetHideProgress = 0.0; EnsureRendering(); }
             CloseAllPopups();
-            EnsureSettings().OpenNearIcon(BuildPopupAnchor(null));
+
+            ContextMenu menu = ModernUi.CreateFrostedContextMenu();
+            ModernUi.AddMenuItem(menu, "📊 任务管理器", delegate { Native.OpenUri("taskmgr.exe"); });
+            ModernUi.AddMenuItem(menu, "🖥 显示桌面", delegate
+            {
+                Native.SendWinCombo(Native.VK_D);
+                RunAfterMs(80, delegate { EnsureDesktopOverlaysVisible(); });
+                RunAfterMs(240, delegate { EnsureDesktopOverlaysVisible(); });
+            });
+            menu.Items.Add(ModernUi.MakeMenuSeparator());
+            ModernUi.AddMenuItem(menu, "📐 框选新建桌面液态玻璃分区", delegate { EnsureZoneManager().StartInteractiveDrawMode(); });
+            if (_cfg.OrbMode)
+                ModernUi.AddMenuItem(menu, "⤢ 还原完整状态栏", delegate { ExitOrbMode(); });
+            else
+                ModernUi.AddMenuItem(menu, "◎ 切换为迷你悬浮球", delegate { EnterOrbMode(); });
+            ModernUi.AddMenuItem(menu, "⚙ 外观与透明度设置...", delegate { EnsureSettings().OpenNearIcon(BuildPopupAnchor(null)); });
+            OpenBarContextMenu(menu, null);
         }
 
         private void HandleItemLeftClick(DockItemView item)
@@ -3921,24 +6315,173 @@ namespace FrostBar
             RefreshWindows(false);
         }
 
+        private void OnDesktopZoneEntryMoved(string oldPath, string newPath)
+        {
+            if (string.IsNullOrEmpty(oldPath) || string.IsNullOrEmpty(newPath)) return;
+            bool changed = false;
+            for (int i = 0; i < _cfg.PinnedPaths.Count; i++)
+            {
+                if (string.Equals(_cfg.PinnedPaths[i], oldPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (AppConfig.ContainsPath(_cfg.PinnedPaths, newPath))
+                    {
+                        _cfg.PinnedPaths.RemoveAt(i);
+                        i--;
+                    }
+                    else
+                    {
+                        _cfg.PinnedPaths[i] = newPath;
+                    }
+                    changed = true;
+                }
+            }
+            if (changed)
+            {
+                if (_isShuttingDown)
+                {
+                    _pinnedPathsDirtyOnShutdown = true;
+                }
+                else
+                {
+                    _cfg.Save();
+                    Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(delegate { RefreshWindows(true); }));
+                }
+            }
+        }
+
+        private string TryRelocatePinnedFile(string missingPath)
+        {
+            if (string.IsNullOrEmpty(missingPath)) return null;
+            try
+            {
+                string fileName = System.IO.Path.GetFileName(missingPath.TrimEnd('\\', '/'));
+                if (string.IsNullOrEmpty(fileName)) return null;
+
+                string[] roots = new string[]
+                {
+                    Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+                    Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory)
+                };
+                for (int r = 0; r < roots.Length; r++)
+                {
+                    if (string.IsNullOrEmpty(roots[r]) || !Directory.Exists(roots[r])) continue;
+                    string cand = System.IO.Path.Combine(roots[r], fileName);
+                    if (File.Exists(cand) || Directory.Exists(cand)) return cand;
+                }
+
+                string zonesRoot = DesktopZoneFileOps.ZonesRootDir;
+                if (!string.IsNullOrEmpty(zonesRoot) && Directory.Exists(zonesRoot))
+                {
+                    string[] subDirs = Directory.GetDirectories(zonesRoot);
+                    for (int i = 0; i < subDirs.Length; i++)
+                    {
+                        string cand = System.IO.Path.Combine(subDirs[i], fileName);
+                        if (File.Exists(cand) || Directory.Exists(cand)) return cand;
+                    }
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        private bool RelocateMissingPinnedPaths()
+        {
+            bool changed = false;
+            for (int i = 0; i < _cfg.PinnedPaths.Count; i++)
+            {
+                string p = _cfg.PinnedPaths[i];
+                if (string.IsNullOrEmpty(p)) continue;
+                if (File.Exists(p) || Directory.Exists(p)) continue;
+                string found = TryRelocatePinnedFile(p);
+                if (!string.IsNullOrEmpty(found))
+                {
+                    if (AppConfig.ContainsPath(_cfg.PinnedPaths, found))
+                    {
+                        _cfg.PinnedPaths.RemoveAt(i);
+                        i--;
+                    }
+                    else
+                    {
+                        _cfg.PinnedPaths[i] = found;
+                    }
+                    changed = true;
+                }
+            }
+            if (changed) _cfg.Save();
+            return changed;
+        }
+
+        private int CountBrokenPinnedPaths()
+        {
+            int broken = 0;
+            for (int i = 0; i < _cfg.PinnedPaths.Count; i++)
+            {
+                string p = _cfg.PinnedPaths[i];
+                if (string.IsNullOrEmpty(p) || (!File.Exists(p) && !Directory.Exists(p)))
+                    broken++;
+            }
+            return broken;
+        }
+
         private void LaunchApp(string exePath)
         {
             if (string.IsNullOrEmpty(exePath)) return;
+            if (!File.Exists(exePath) && !Directory.Exists(exePath))
+            {
+                string relocated = TryRelocatePinnedFile(exePath);
+                if (!string.IsNullOrEmpty(relocated))
+                {
+                    RelocateMissingPinnedPaths();
+                    RefreshWindows(true);
+                    Native.OpenUri(relocated);
+                    return;
+                }
+                ShowControlTip("broken_pin", "该软件已移动或删除，可右键取消固定", _startBtn);
+                return;
+            }
             Native.OpenUri(exePath);
         }
 
         private ContextMenu BuildItemContextMenu(DockItemView item)
         {
             ContextMenu menu = ModernUi.CreateFrostedContextMenu();
+            bool targetExists = !string.IsNullOrEmpty(item.ExePath) && (File.Exists(item.ExePath) || Directory.Exists(item.ExePath));
 
-            if (!string.IsNullOrEmpty(item.ExePath) && File.Exists(item.ExePath))
-            {
+            if (targetExists)
                 ModernUi.AddMenuItem(menu, "打开新窗口", delegate { LaunchApp(item.ExePath); });
-                ModernUi.AddMenuItem(menu, item.IsPinned ? "取消固定" : "固定到磨砂任务栏", delegate
+
+            if (item.IsPinned)
+            {
+                string unpinLabel = targetExists ? "取消固定" : "取消固定（目标已移动/失效）";
+                ModernUi.AddMenuItem(menu, unpinLabel, delegate
                 {
-                    if (item.IsPinned)
-                        _cfg.PinnedPaths.RemoveAll(delegate (string p) { return string.Equals(p, item.ExePath, StringComparison.OrdinalIgnoreCase); });
-                    else if (!AppConfig.ContainsPath(_cfg.PinnedPaths, item.ExePath))
+                    _cfg.PinnedPaths.RemoveAll(delegate (string p)
+                    {
+                        return string.Equals(p, item.ExePath, StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(p, item.Id, StringComparison.OrdinalIgnoreCase);
+                    });
+                    _cfg.Save();
+                    RefreshWindows(true);
+                });
+
+                if (!targetExists && CountBrokenPinnedPaths() > 1)
+                {
+                    ModernUi.AddMenuItem(menu, "🧹 一键清理全部失效固定项", delegate
+                    {
+                        _cfg.PinnedPaths.RemoveAll(delegate (string p)
+                        {
+                            return string.IsNullOrEmpty(p) || (!File.Exists(p) && !Directory.Exists(p));
+                        });
+                        _cfg.Save();
+                        RefreshWindows(true);
+                    });
+                }
+            }
+            else if (targetExists)
+            {
+                ModernUi.AddMenuItem(menu, "固定到磨砂任务栏", delegate
+                {
+                    if (!AppConfig.ContainsPath(_cfg.PinnedPaths, item.ExePath))
                         _cfg.PinnedPaths.Add(item.ExePath);
                     _cfg.Save();
                     RefreshWindows(true);
@@ -3970,6 +6513,7 @@ namespace FrostBar
             }
 
             menu.Items.Add(ModernUi.MakeMenuSeparator());
+            ModernUi.AddMenuItem(menu, "📊 任务管理器", delegate { Native.OpenUri("taskmgr.exe"); });
             if (_cfg.OrbMode)
                 ModernUi.AddMenuItem(menu, "⤢ 还原完整状态栏", delegate { ExitOrbMode(); });
             else
@@ -3980,7 +6524,23 @@ namespace FrostBar
 
         private void ShowItemMenu(DockItemView item)
         {
+            _itemMenuOpen = true;
+            _lastMouseSeen = DateTime.Now;
+            if (_targetHideProgress != 0.0) { _targetHideProgress = 0.0; EnsureRendering(); }
+            HideHoverOverlay();
+            _pointerPosInApps = -9999;
+            _prevPointerPosInApps = -9999;
+            _hoveredAppIndex = -1;
+            EnsureRendering();
+
             ContextMenu menu = BuildItemContextMenu(item);
+            menu.Closed += delegate
+            {
+                _itemMenuOpen = false;
+                _lastMouseSeen = DateTime.Now;
+                HideHoverOverlay();
+                EnsureRendering();
+            };
             menu.PlacementTarget = item.Root;
             menu.Placement = IsVertical
                 ? (_cfg.AnchorMode == BarAnchorMode.LeftCenter ? System.Windows.Controls.Primitives.PlacementMode.Right : System.Windows.Controls.Primitives.PlacementMode.Left)
@@ -3989,21 +6549,87 @@ namespace FrostBar
             menu.IsOpen = true;
         }
 
+        private bool HandleInProcessDropAtCursor(Point screenDip, string[] paths, string srcZoneId)
+        {
+            if (paths == null || paths.Length == 0) return false;
+            if (_zoneManager != null && _zoneManager.TryHandleInProcessDrop(screenDip, paths, srcZoneId))
+                return true;
+            Rect dockRect = GetDockVisualRect();
+            if (!dockRect.IsEmpty)
+            {
+                dockRect.Inflate(10.0, 10.0);
+                if (dockRect.Contains(screenDip))
+                {
+                    PinDroppedPaths(paths);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool HasBarDroppableData(IDataObject data)
+        {
+            if (data == null) return false;
+            return data.GetDataPresent(DataFormats.FileDrop)
+                || data.GetDataPresent("FileNameW")
+                || data.GetDataPresent("Shell IDList Array");
+        }
+
         private void OnBarDragEnter(object sender, DragEventArgs e)
         {
-            e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
+            if (HasBarDroppableData(e.Data))
+            {
+                _lastMouseSeen = DateTime.Now;
+                if (_targetHideProgress != 0.0) { _targetHideProgress = 0.0; EnsureRendering(); }
+                DragDropEffects eff = Native.PickSupportedDropEffect(e.AllowedEffects);
+                e.Effects = (eff == DragDropEffects.Move && (e.AllowedEffects & DragDropEffects.Copy) != 0)
+                    ? DragDropEffects.Copy
+                    : eff;
+            }
+            else
+            {
+                e.Effects = DragDropEffects.None;
+            }
+            e.Handled = true;
+        }
+
+        private void OnBarDragOver(object sender, DragEventArgs e)
+        {
+            if (HasBarDroppableData(e.Data))
+            {
+                _lastMouseSeen = DateTime.Now;
+                DragDropEffects eff = Native.PickSupportedDropEffect(e.AllowedEffects);
+                e.Effects = (eff == DragDropEffects.Move && (e.AllowedEffects & DragDropEffects.Copy) != 0)
+                    ? DragDropEffects.Copy
+                    : eff;
+            }
+            else
+            {
+                e.Effects = DragDropEffects.None;
+            }
             e.Handled = true;
         }
 
         private void OnBarDrop(object sender, DragEventArgs e)
         {
-            string[] files = e.Data.GetData(DataFormats.FileDrop) as string[];
-            if (files == null) return;
+            string[] files = Native.ExtractDroppedFilePaths(e.Data);
+            if (files != null && files.Length > 0)
+            {
+                PinDroppedPaths(files);
+                e.Effects = Native.PickSupportedDropEffect(e.AllowedEffects);
+            }
+            e.Handled = true;
+        }
+
+        private void PinDroppedPaths(string[] files)
+        {
+            if (files == null || files.Length == 0) return;
             bool added = false;
             foreach (string f in files)
             {
-                string resolved = ShortcutHelper.ResolveShortcut(f);
-                if (!string.IsNullOrEmpty(resolved) && File.Exists(resolved))
+                if (string.IsNullOrEmpty(f)) continue;
+                string resolved = ShortcutHelper.ResolvePinPath(f);
+                if (!string.IsNullOrEmpty(resolved) && (File.Exists(resolved) || Directory.Exists(resolved)))
                 {
                     if (!AppConfig.ContainsPath(_cfg.PinnedPaths, resolved))
                     {

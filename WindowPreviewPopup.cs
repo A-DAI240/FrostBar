@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -32,6 +33,7 @@ namespace FrostBar
         private PopupAnchor _lastAnchor;
         private DispatcherTimer _closeGraceTimer;
         private DispatcherTimer _outsideClickTimer;
+        private int _captureGen = 0;
 
         public bool IsShowingOrOpen { get { return IsVisible && !_isClosingAnim; } }
         public string CurrentItemId { get { return _currentItemId; } }
@@ -248,6 +250,21 @@ namespace FrostBar
                 _translate.Y = 0.0;
                 _glass.Opacity = 1.0;
             }
+            else if (_cfg.DynamicIsland)
+            {
+                // Dynamic Island bloom: organically emerges from the icon anchor with gentle elastic overshoot
+                ModernUi.ApplyAnimationCache(_glass);
+                TimeSpan dur = TimeSpan.FromMilliseconds(250);
+                BackEase spring = new BackEase { Amplitude = 0.30, EasingMode = EasingMode.EaseOut };
+                CubicEase fadeEase = new CubicEase { EasingMode = EasingMode.EaseOut };
+                _scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.68, 1.0, dur) { EasingFunction = spring });
+                _scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.66, 1.0, dur) { EasingFunction = spring });
+                _translate.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(dx * 0.85, 0.0, dur) { EasingFunction = spring });
+                _translate.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(dy * 0.85, 0.0, dur) { EasingFunction = spring });
+                DoubleAnimation fadeIn = new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(180)) { EasingFunction = fadeEase };
+                fadeIn.Completed += delegate { if (!_isClosingAnim) _glass.CacheMode = null; };
+                _glass.BeginAnimation(UIElement.OpacityProperty, fadeIn);
+            }
             else
             {
                 TimeSpan dur = TimeSpan.FromMilliseconds(185);
@@ -257,30 +274,32 @@ namespace FrostBar
                 _translate.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(dx * 0.55, 0.0, dur) { EasingFunction = ease });
                 _translate.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(dy * 0.55, 0.0, dur) { EasingFunction = ease });
                 DoubleAnimation fadeIn = new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(170)) { EasingFunction = ease };
-            fadeIn.Completed += delegate { if (!_isClosingAnim) _glass.CacheMode = null; };
-            _glass.BeginAnimation(UIElement.OpacityProperty, fadeIn);
+                fadeIn.Completed += delegate { if (!_isClosingAnim) _glass.CacheMode = null; };
+                _glass.BeginAnimation(UIElement.OpacityProperty, fadeIn);
             }
         }
 
         private void RebuildCards(DockItemView item)
         {
+            int myGen = Interlocked.Increment(ref _captureGen);
             _cardsPanel.Children.Clear();
             bool light = _cfg.IsLightTheme;
             ImageSource appIcon = item.IconImage != null ? item.IconImage.Source : null;
 
-            Brush titleFg = light ? new SolidColorBrush(Color.FromArgb(240, 24, 30, 40)) : Brushes.White;
-            Brush subFg = light ? new SolidColorBrush(Color.FromArgb(155, 50, 60, 75)) : new SolidColorBrush(Color.FromArgb(165, 200, 212, 228));
-            Brush cardIdleBg = light ? new SolidColorBrush(Color.FromArgb(26, 0, 0, 0)) : new SolidColorBrush(Color.FromArgb(24, 255, 255, 255));
-            Brush cardHoverBg = light ? new SolidColorBrush(Color.FromArgb(48, 0, 0, 0)) : new SolidColorBrush(Color.FromArgb(44, 255, 255, 255));
-            Brush activeBorder = new SolidColorBrush(Color.FromArgb(220, 88, 192, 255));
-            Brush idleBorder = light ? new SolidColorBrush(Color.FromArgb(30, 0, 0, 0)) : new SolidColorBrush(Color.FromArgb(30, 255, 255, 255));
+            SolidColorBrush titleFg = light ? new SolidColorBrush(Color.FromArgb(240, 24, 30, 40)) : new SolidColorBrush(Colors.White);
+            SolidColorBrush subFg = light ? new SolidColorBrush(Color.FromArgb(155, 50, 60, 75)) : new SolidColorBrush(Color.FromArgb(165, 200, 212, 228));
+            SolidColorBrush cardIdleBg = light ? new SolidColorBrush(Color.FromArgb(26, 0, 0, 0)) : new SolidColorBrush(Color.FromArgb(24, 255, 255, 255));
+            SolidColorBrush cardHoverBg = light ? new SolidColorBrush(Color.FromArgb(48, 0, 0, 0)) : new SolidColorBrush(Color.FromArgb(44, 255, 255, 255));
+            SolidColorBrush activeBorder = new SolidColorBrush(Color.FromArgb(220, 88, 192, 255));
+            SolidColorBrush idleBorder = light ? new SolidColorBrush(Color.FromArgb(30, 0, 0, 0)) : new SolidColorBrush(Color.FromArgb(30, 255, 255, 255));
+            titleFg.Freeze(); subFg.Freeze(); cardIdleBg.Freeze(); cardHoverBg.Freeze(); activeBorder.Freeze(); idleBorder.Freeze();
 
+            List<KeyValuePair<IntPtr, Border>> pendingCaptures = new List<KeyValuePair<IntPtr, Border>>();
             int count = Math.Min(item.Windows.Count, 12);
             for (int i = 0; i < count; i++)
             {
                 WindowEntry win = item.Windows[i];
                 bool isMin = Native.IsIconic(win.Hwnd);
-                BitmapSource thumb = isMin ? null : Native.CaptureWindowThumbnail(win.Hwnd, 230, 140);
 
                 Border card = new Border
                 {
@@ -417,37 +436,25 @@ namespace FrostBar
                     Background = light ? new SolidColorBrush(Color.FromArgb(30, 0, 0, 0)) : new SolidColorBrush(Color.FromArgb(65, 10, 12, 18))
                 };
 
-                if (thumb != null)
+                // Render card instantly with zero PrintWindow UI blocking; live thumbnails fill in async below!
+                StackPanel minInfo = new StackPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
+                if (appIcon != null)
                 {
-                    Image thumbImg = new Image
-                    {
-                        Source = thumb,
-                        Stretch = Stretch.UniformToFill,
-                        HorizontalAlignment = HorizontalAlignment.Center,
-                        VerticalAlignment = VerticalAlignment.Center
-                    };
-                    RenderOptions.SetBitmapScalingMode(thumbImg, BitmapScalingMode.HighQuality);
-                    thumbBox.Child = thumbImg;
+                    Image bigIco = new Image { Width = 38, Height = 38, Source = appIcon, HorizontalAlignment = HorizontalAlignment.Center, Opacity = 0.9 };
+                    RenderOptions.SetBitmapScalingMode(bigIco, BitmapScalingMode.HighQuality);
+                    minInfo.Children.Add(bigIco);
                 }
-                else
+                minInfo.Children.Add(new TextBlock
                 {
-                    StackPanel minInfo = new StackPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
-                    if (appIcon != null)
-                    {
-                        Image bigIco = new Image { Width = 38, Height = 38, Source = appIcon, HorizontalAlignment = HorizontalAlignment.Center, Opacity = 0.9 };
-                        RenderOptions.SetBitmapScalingMode(bigIco, BitmapScalingMode.HighQuality);
-                        minInfo.Children.Add(bigIco);
-                    }
-                    minInfo.Children.Add(new TextBlock
-                    {
-                        Text = isMin ? "已最小化 · 点击还原" : "点击切换到此窗口",
-                        FontSize = 10.5,
-                        Foreground = subFg,
-                        Margin = new Thickness(0, 6, 0, 0),
-                        HorizontalAlignment = HorizontalAlignment.Center
-                    });
-                    thumbBox.Child = minInfo;
-                }
+                    Text = isMin ? "已最小化 · 点击还原" : "点击切换到此窗口",
+                    FontSize = 10.5,
+                    Foreground = subFg,
+                    Margin = new Thickness(0, 6, 0, 0),
+                    HorizontalAlignment = HorizontalAlignment.Center
+                });
+                thumbBox.Child = minInfo;
+                if (!isMin && win.Hwnd != IntPtr.Zero)
+                    pendingCaptures.Add(new KeyValuePair<IntPtr, Border>(win.Hwnd, thumbBox));
                 sp.Children.Add(thumbBox);
                 card.Child = sp;
 
@@ -484,10 +491,41 @@ namespace FrostBar
 
                 _cardsPanel.Children.Add(card);
             }
+
+            // Capture window thumbnails asynchronously off the UI thread (0ms hover stutter even with 10+ windows!)
+            if (pendingCaptures.Count > 0)
+            {
+                ThreadPool.QueueUserWorkItem(delegate
+                {
+                    for (int k = 0; k < pendingCaptures.Count; k++)
+                    {
+                        if (Thread.VolatileRead(ref _captureGen) != myGen) return;
+                        IntPtr capHwnd = pendingCaptures[k].Key;
+                        Border capBox = pendingCaptures[k].Value;
+                        BitmapSource bmp = null;
+                        try { bmp = Native.CaptureWindowThumbnail(capHwnd, 230, 140); } catch { }
+                        if (bmp == null || Thread.VolatileRead(ref _captureGen) != myGen) continue;
+                        Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(delegate
+                        {
+                            if (Thread.VolatileRead(ref _captureGen) != myGen || !IsVisible || _isClosingAnim) return;
+                            Image thumbImg = new Image
+                            {
+                                Source = bmp,
+                                Stretch = Stretch.UniformToFill,
+                                HorizontalAlignment = HorizontalAlignment.Center,
+                                VerticalAlignment = VerticalAlignment.Center
+                            };
+                            RenderOptions.SetBitmapScalingMode(thumbImg, BitmapScalingMode.HighQuality);
+                            capBox.Child = thumbImg;
+                        }));
+                    }
+                });
+            }
         }
 
         public void CloseAnimated()
         {
+            Interlocked.Increment(ref _captureGen);
             _closeGraceTimer.Stop();
             _outsideClickTimer.Stop();
             _pinnedByClick = false;
@@ -495,7 +533,7 @@ namespace FrostBar
             _isClosingAnim = true;
             _currentItemId = null;
 
-            TimeSpan dur = TimeSpan.FromMilliseconds(130);
+            TimeSpan dur = TimeSpan.FromMilliseconds(_cfg.DynamicIsland ? 145 : 130);
             CubicEase easeIn = new CubicEase { EasingMode = EasingMode.EaseIn };
             DoubleAnimation op = new DoubleAnimation(0.0, dur) { EasingFunction = easeIn };
             op.Completed += delegate
@@ -509,8 +547,9 @@ namespace FrostBar
                     _cardsPanel.Children.Clear();
                 }
             };
-            _scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.90, dur) { EasingFunction = easeIn });
-            _scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.90, dur) { EasingFunction = easeIn });
+            double endScale = _cfg.DynamicIsland ? 0.76 : 0.90;
+            _scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(endScale, dur) { EasingFunction = easeIn });
+            _scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(endScale, dur) { EasingFunction = easeIn });
             _glass.BeginAnimation(UIElement.OpacityProperty, op);
         }
     }

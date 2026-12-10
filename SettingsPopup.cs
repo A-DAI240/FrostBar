@@ -9,6 +9,7 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Shapes;
+using System.Windows.Threading;
 
 namespace FrostBar
 {
@@ -19,8 +20,13 @@ namespace FrostBar
         private Action _onExitRequested;
         private bool _updatingUi;
         private bool _isClosingAnim;
+        private DispatcherTimer _saveTimer;
+        private bool _saveDirty;
+        private bool _pendingLiveApply;
 
         private FrostedGlassHost _glass;
+        private ScrollViewer _scroller;
+        private PopupAnchor _lastAnchor;
         private ScaleTransform _scale;
         private TranslateTransform _translate;
 
@@ -55,8 +61,16 @@ namespace FrostBar
 
         private ModernToggle _tgLockPos;
         private ModernToggle _tgHideFullscreen;
+        private ModernToggle _tgDynamicIsland;
+        private ModernToggle _tgMusicViz;
+        private ModernToggle _tgWeatherWidget;
+        private ModernToggle _tgPomodoroWidget;
+        private ModernToggle _tgDesktopZones;
         private ModernToggle _tgHideNative;
+        private Action _onTestMusicViz;
+        private Action _onDrawDesktopZone;
         private ModernToggle _tgCustomStart;
+        private ModernToggle _tgGlassAltTab;
         private ModernToggle _tgDesktopIcons;
         private ModernToggle _tgAutoStart;
         private ModernToggle _tgShowDesktopStack;
@@ -74,11 +88,13 @@ namespace FrostBar
             get { return IsVisible && !_isClosingAnim; }
         }
 
-        public SettingsPopup(AppConfig cfg, Action onChanged, Action onExitRequested)
+        public SettingsPopup(AppConfig cfg, Action onChanged, Action onExitRequested, Action onTestMusicViz = null, Action onDrawDesktopZone = null)
         {
             _cfg = cfg;
             _onChanged = onChanged;
             _onExitRequested = onExitRequested;
+            _onTestMusicViz = onTestMusicViz;
+            _onDrawDesktopZone = onDrawDesktopZone;
 
             WindowStyle = WindowStyle.None;
             ResizeMode = ResizeMode.NoResize;
@@ -108,11 +124,46 @@ namespace FrostBar
             {
                 if (e.Key == Key.Escape) CloseAnimated();
             };
+
+            _saveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(320) };
+            _saveTimer.Tick += delegate
+            {
+                _saveTimer.Stop();
+                if (_saveDirty)
+                {
+                    _saveDirty = false;
+                    _cfg.Save();
+                }
+            };
+        }
+
+        private void ScheduleSave()
+        {
+            _saveDirty = true;
+            _saveTimer.Stop();
+            _saveTimer.Start();
+        }
+
+        private void FlushPendingSave()
+        {
+            if (_saveTimer != null) _saveTimer.Stop();
+            if (_saveDirty)
+            {
+                _saveDirty = false;
+                _cfg.Save();
+            }
+        }
+
+        protected override void OnClosed(EventArgs e)
+        {
+            FlushPendingSave();
+            base.OnClosed(e);
         }
 
         public void OpenNearIcon(PopupAnchor anchor)
         {
             _isClosingAnim = false;
+            _lastAnchor = anchor;
             AppConfig panelCfg = new AppConfig
             {
                 Theme = FrostTheme.Dark,
@@ -122,6 +173,7 @@ namespace FrostBar
             };
             _glass.ApplyAppearance(panelCfg, 20, 1.0);
             SyncFromConfig(false);
+            ApplyAdaptiveMaxHeight(anchor);
 
             _scale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
             _scale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
@@ -136,12 +188,9 @@ namespace FrostBar
             }
             UpdateLayout();
 
-            double left, top, dx, dy;
+            double dx, dy;
             Point origin;
-            PopupPositioner.ComputePosition(anchor, ActualWidth, ActualHeight, FrostedGlassHost.ShadowPad, 4.0, out left, out top, out origin, out dx, out dy);
-
-            Left = Math.Round(Math.Max(4.0, Math.Min(left, SystemParameters.PrimaryScreenWidth - ActualWidth - 4.0)));
-            Top = Math.Round(Math.Max(4.0, Math.Min(top, SystemParameters.PrimaryScreenHeight - ActualHeight - 4.0)));
+            PositionAgainstAnchor(anchor, out origin, out dx, out dy);
             _glass.UpdateClipGeometry();
             _glass.UpdateBackdropPosition(Left, Top);
             _glass.RenderTransformOrigin = origin;
@@ -163,6 +212,7 @@ namespace FrostBar
 
         public void CloseAnimated()
         {
+            FlushPendingSave();
             if (!IsVisible || _isClosingAnim) return;
             _isClosingAnim = true;
             ModernUi.ApplyAnimationCache(_glass);
@@ -200,17 +250,16 @@ namespace FrostBar
             _glass.RenderTransform = tg;
 
             StackPanel root = new StackPanel();
-            // Cap height to the screen and scroll, so the panel never
-            // extends past the desktop edge with settings cut off.
-            ScrollViewer scroller = new ScrollViewer
+            // Cap MaxHeight dynamically above/below the Dock so SettingsPopup NEVER overlaps or hides the Dock!
+            _scroller = new ScrollViewer
             {
                 Content = root,
-                Height = Math.Max(480.0, Math.Min(820.0, SystemParameters.PrimaryScreenHeight * 0.82)),
+                MaxHeight = Math.Max(300.0, Math.Min(640.0, SystemParameters.PrimaryScreenHeight * 0.72)),
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
             };
-            ModernUi.ApplySlimScrollBar(scroller);
-            _glass.Child = scroller;
+            ModernUi.ApplySlimScrollBar(_scroller);
+            _glass.Child = _scroller;
             Content = _glass;
 
             // Header
@@ -298,11 +347,11 @@ namespace FrostBar
 
             Border themeCard = MakeGroupCard("光学玻璃质感预设");
             UniformGrid swatches = new UniformGrid { Columns = 5 };
-            AddThemeSwatch(swatches, FrostTheme.Dark, "黑曜", Color.FromRgb(22, 24, 32), Color.FromRgb(56, 62, 78), delegate { _cfg.Theme = FrostTheme.Dark; _cfg.OpacityPercent = 54; OnControlChanged(); });
-            AddThemeSwatch(swatches, FrostTheme.Clear, "冰晶", Color.FromRgb(85, 118, 152), Color.FromRgb(165, 206, 238), delegate { _cfg.Theme = FrostTheme.Clear; _cfg.OpacityPercent = 22; OnControlChanged(); });
-            AddThemeSwatch(swatches, FrostTheme.Light, "白瓷", Color.FromRgb(248, 250, 255), Color.FromRgb(210, 220, 236), delegate { _cfg.Theme = FrostTheme.Light; _cfg.OpacityPercent = 64; OnControlChanged(); });
-            AddThemeSwatch(swatches, FrostTheme.Midnight, "极光", Color.FromRgb(16, 30, 62), Color.FromRgb(48, 92, 165), delegate { _cfg.Theme = FrostTheme.Midnight; _cfg.OpacityPercent = 58; OnControlChanged(); });
-            AddThemeSwatch(swatches, FrostTheme.Smoked, "烟灰", Color.FromRgb(42, 36, 33), Color.FromRgb(88, 76, 68), delegate { _cfg.Theme = FrostTheme.Smoked; _cfg.OpacityPercent = 56; OnControlChanged(); });
+            AddThemeSwatch(swatches, FrostTheme.Dark, "黑曜", Color.FromRgb(22, 24, 32), Color.FromRgb(56, 62, 78), delegate { OnThemePresetPicked(FrostTheme.Dark, 54); });
+            AddThemeSwatch(swatches, FrostTheme.Clear, "冰晶", Color.FromRgb(85, 118, 152), Color.FromRgb(165, 206, 238), delegate { OnThemePresetPicked(FrostTheme.Clear, 22); });
+            AddThemeSwatch(swatches, FrostTheme.Light, "白瓷", Color.FromRgb(248, 250, 255), Color.FromRgb(210, 220, 236), delegate { OnThemePresetPicked(FrostTheme.Light, 64); });
+            AddThemeSwatch(swatches, FrostTheme.Midnight, "极光", Color.FromRgb(16, 30, 62), Color.FromRgb(48, 92, 165), delegate { OnThemePresetPicked(FrostTheme.Midnight, 58); });
+            AddThemeSwatch(swatches, FrostTheme.Smoked, "烟灰", Color.FromRgb(42, 36, 33), Color.FromRgb(88, 76, 68), delegate { OnThemePresetPicked(FrostTheme.Smoked, 56); });
             ((StackPanel)themeCard.Child).Children.Add(swatches);
             p0.Children.Add(themeCard);
 
@@ -312,37 +361,37 @@ namespace FrostBar
             {
                 _cfg.OpacityPercent = v;
                 _lblOpacity.Text = v.ToString() + "%";
-                OnControlChanged();
+                OnLiveSliderChanged();
             });
             _slBlur = AddModernSliderRow(spSliders, "磨砂雾度强度", 0, 60, out _lblBlur, delegate (int v)
             {
                 _cfg.BlurStrength = v;
                 _lblBlur.Text = v.ToString();
-                OnControlChanged();
+                OnLiveSliderChanged();
             });
             _slRadius = AddModernSliderRow(spSliders, "外框圆角弧度", 0, 28, out _lblRadius, delegate (int v)
             {
                 _cfg.CornerRadius = v;
                 _lblRadius.Text = v.ToString() + " px";
-                OnControlChanged();
+                OnLiveSliderChanged();
             });
             _slIconSize = AddModernSliderRow(spSliders, "状态栏图标 / 高度大小", 20, 56, out _lblIconSize, delegate (int v)
             {
                 _cfg.IconSize = v;
                 _lblIconSize.Text = v.ToString() + " px";
-                OnControlChanged();
+                OnLiveSliderChanged();
             });
             _slBarWidth = AddModernSliderRow(spSliders, "状态栏宽度（0 为自动适配）", 0, 98, out _lblBarWidth, delegate (int v)
             {
                 _cfg.BarWidthPercent = (v < 28) ? 0 : v;
                 _lblBarWidth.Text = (_cfg.BarWidthPercent == 0) ? "自动" : (_cfg.BarWidthPercent.ToString() + "%");
-                OnControlChanged();
+                OnLiveSliderChanged();
             });
             _slMargin = AddModernSliderRow(spSliders, "悬浮离底高度", 0, 36, out _lblMargin, delegate (int v)
             {
                 _cfg.BottomMargin = v;
                 _lblMargin.Text = v.ToString() + " px";
-                OnControlChanged();
+                OnLiveSliderChanged();
             });
             p0.Children.Add(sliderCard);
             root.Children.Add(p0);
@@ -380,7 +429,7 @@ namespace FrostBar
             {
                 _cfg.OrbScalePercent = v;
                 _lblOrbScale.Text = v.ToString() + "%";
-                OnControlChanged();
+                OnLiveSliderChanged();
             });
 
             UniformGrid radGrid = new UniformGrid { Columns = 3, Margin = new Thickness(0, 2, 0, 0) };
@@ -426,11 +475,52 @@ namespace FrostBar
             AddChoicePill(hoverGrid, _hoverPills, HoverEffectMode.DockWave, "灵动波浪", delegate { _cfg.HoverEffect = HoverEffectMode.DockWave; OnControlChanged(); });
             spAnim.Children.Add(hoverGrid);
 
+            _tgDynamicIsland = AddToggleRow(spAnim, "灵动岛动效（波浪 / 弹性 / 岛式展开）", "多图标置顶放大、液态划过摆动、任务栏弹性形变与岛式弹窗", delegate
+            {
+                _cfg.DynamicIsland = !_cfg.DynamicIsland;
+                OnControlChanged();
+            });
+
+            _tgMusicViz = AddToggleRow(spAnim, "音乐律动（任务栏上方 · 无边框可拖动）", "检测到网易云、QQ音乐、酷狗、汽水、Spotify 等在 Dock 上方自动弹出实时音浪", delegate
+            {
+                _cfg.ShowMusicVisualizer = !_cfg.ShowMusicVisualizer;
+                OnControlChanged();
+            });
+
+            AddActionButton(spAnim, "试一试音乐律动音浪效果", false, delegate
+            {
+                if (_onTestMusicViz != null) _onTestMusicViz();
+            });
+
+            _tgWeatherWidget = AddToggleRow(spAnim, "天气组件（集成在 Dock · 可拖到桌面）", "默认显示在任务栏右侧，左键切城市，按住可直接拖出到桌面悬浮布局", delegate
+            {
+                _cfg.ShowWeatherWidget = !_cfg.ShowWeatherWidget;
+                OnControlChanged();
+            });
+
+            _tgPomodoroWidget = AddToggleRow(spAnim, "番茄时钟（集成在 Dock · 可拖到桌面）", "默认显示在任务栏右侧，左键启停，按住可直接拖出到桌面悬浮布局", delegate
+            {
+                _cfg.ShowPomodoroWidget = !_cfg.ShowPomodoroWidget;
+                OnControlChanged();
+            });
+
+            _tgDesktopZones = AddToggleRow(spAnim, "桌面液态玻璃分区（框选区域 · 拖入文件固定）", "在桌面空白处按住左键框选区域即可设为同款液态玻璃分区，支持多区取名与互拖", delegate
+            {
+                _cfg.EnableDesktopZones = !_cfg.EnableDesktopZones;
+                OnControlChanged();
+            });
+
+            AddActionButton(spAnim, "📐 立即在桌面框选新建一个液态玻璃分区", false, delegate
+            {
+                CloseAnimated();
+                if (_onDrawDesktopZone != null) _onDrawDesktopZone();
+            });
+
             _slStackIconSize = AddModernSliderRow(spAnim, "桌面集合抽屉图标大小（抽屉内 Ctrl+滚轮）", 32, 96, out _lblStackIconSize, delegate (int v)
             {
                 _cfg.StackIconSize = v;
                 _lblStackIconSize.Text = v.ToString() + " px";
-                OnControlChanged();
+                OnLiveSliderChanged();
             });
             p1.Children.Add(animCard);
 
@@ -445,6 +535,11 @@ namespace FrostBar
             _tgCustomStart = AddToggleRow(spSys, "磨砂玻璃开始菜单", "关闭则点击开始按钮打开原生 Windows 菜单", delegate
             {
                 _cfg.UseCustomStartMenu = !_cfg.UseCustomStartMenu;
+                OnControlChanged();
+            });
+            _tgGlassAltTab = AddToggleRow(spSys, "3D 倾斜液态玻璃 Alt+Tab 切换器", "按 Alt+Tab 弹出斜角 3D 磨砂玻璃窗口墙（全屏游戏自动让位）", delegate
+            {
+                _cfg.UseGlassAltTab = !_cfg.UseGlassAltTab;
                 OnControlChanged();
             });
             _tgDesktopIcons = AddToggleRow(spSys, "隐藏桌面图标", "一键切换纯净桌面", delegate
@@ -561,6 +656,44 @@ namespace FrostBar
             SwitchTab(0);
         }
 
+        private void ApplyAdaptiveMaxHeight(PopupAnchor anchor)
+        {
+            if (_scroller == null) return;
+            double scrH = SystemParameters.PrimaryScreenHeight;
+            double chromeH = FrostedGlassHost.ShadowPad * 2.0 + 28.0; // glass shadow + inner vertical padding
+            double avail;
+            if (anchor.Edge == DockEdge.Bottom)
+                avail = anchor.BarVisualTop - 14.0 - chromeH;
+            else if (anchor.Edge == DockEdge.Top)
+                avail = (scrH - anchor.BarVisualBottom) - 14.0 - chromeH;
+            else
+                avail = scrH - 24.0 - chromeH;
+
+            _scroller.MaxHeight = Math.Max(260.0, Math.Min(640.0, avail));
+        }
+
+        private void PositionAgainstAnchor(PopupAnchor anchor, out Point origin, out double dx, out double dy)
+        {
+            double left, top;
+            PopupPositioner.ComputePosition(anchor, ActualWidth, ActualHeight, FrostedGlassHost.ShadowPad, 6.0, out left, out top, out origin, out dx, out dy);
+            double scrW = SystemParameters.PrimaryScreenWidth;
+            double scrH = SystemParameters.PrimaryScreenHeight;
+
+            if (anchor.Edge == DockEdge.Bottom)
+            {
+                double maxTop = anchor.BarVisualTop - ActualHeight + FrostedGlassHost.ShadowPad - 6.0;
+                top = Math.Min(top, maxTop);
+            }
+            else if (anchor.Edge == DockEdge.Top)
+            {
+                double minTop = anchor.BarVisualBottom - FrostedGlassHost.ShadowPad + 6.0;
+                top = Math.Max(top, minTop);
+            }
+
+            Left = Math.Round(Math.Max(4.0, Math.Min(left, scrW - ActualWidth - 4.0)));
+            Top = Math.Round(Math.Max(4.0, Math.Min(top, scrH - ActualHeight - 4.0)));
+        }
+
         private void SwitchTab(int idx)
         {
             _activeTab = idx;
@@ -582,10 +715,11 @@ namespace FrostBar
 
             if (IsVisible)
             {
+                ApplyAdaptiveMaxHeight(_lastAnchor);
                 UpdateLayout();
-                // Taller tab must not push the panel past the screen bottom.
-                Top = Math.Round(Math.Max(4.0, Math.Min(Top, SystemParameters.PrimaryScreenHeight - ActualHeight - 4.0)));
-                Left = Math.Round(Math.Max(4.0, Math.Min(Left, SystemParameters.PrimaryScreenWidth - ActualWidth - 4.0)));
+                Point dummyOrigin;
+                double dummyDx, dummyDy;
+                PositionAgainstAnchor(_lastAnchor, out dummyOrigin, out dummyDx, out dummyDy);
                 _glass.UpdateClipGeometry();
                 _glass.UpdateBackdropPosition(Left, Top);
             }
@@ -810,8 +944,14 @@ namespace FrostBar
 
                 _tgLockPos.SetState(_cfg.LockPosition, animateToggles);
                 _tgHideFullscreen.SetState(_cfg.HideInFullscreen, animateToggles);
+                _tgDynamicIsland.SetState(_cfg.DynamicIsland, animateToggles);
+                _tgMusicViz.SetState(_cfg.ShowMusicVisualizer, animateToggles);
+                _tgWeatherWidget.SetState(_cfg.ShowWeatherWidget, animateToggles);
+                _tgPomodoroWidget.SetState(_cfg.ShowPomodoroWidget, animateToggles);
+                _tgDesktopZones.SetState(_cfg.EnableDesktopZones, animateToggles);
                 _tgHideNative.SetState(_cfg.HideNativeTaskbar, animateToggles);
                 _tgCustomStart.SetState(_cfg.UseCustomStartMenu, animateToggles);
+                _tgGlassAltTab.SetState(_cfg.UseGlassAltTab, animateToggles);
                 _tgDesktopIcons.SetState(!Native.AreDesktopIconsVisible(), animateToggles);
                 _tgAutoStart.SetState(AutoStartHelper.IsEnabled(), animateToggles);
                 _tgShowDesktopStack.SetState(_cfg.ShowDesktopStack, animateToggles);
@@ -830,9 +970,39 @@ namespace FrostBar
             }
         }
 
+        private void OnThemePresetPicked(FrostTheme theme, int opacity)
+        {
+            _cfg.Theme = theme;
+            _cfg.OpacityPercent = opacity;
+            _updatingUi = true;
+            try
+            {
+                UpdatePills(_themeCards, _cfg.Theme);
+                _slOpacity.Value = _cfg.OpacityPercent;
+                _lblOpacity.Text = _cfg.OpacityPercent.ToString() + "%";
+            }
+            finally
+            {
+                _updatingUi = false;
+            }
+            OnLiveSliderChanged();
+        }
+
+        private void OnLiveSliderChanged()
+        {
+            ScheduleSave();
+            if (_onChanged == null || _pendingLiveApply) return;
+            _pendingLiveApply = true;
+            Dispatcher.BeginInvoke(DispatcherPriority.Render, new Action(delegate
+            {
+                _pendingLiveApply = false;
+                if (_onChanged != null) _onChanged();
+            }));
+        }
+
         private void OnControlChanged()
         {
-            _cfg.Save();
+            ScheduleSave();
             SyncFromConfig(true);
             if (_onChanged != null) _onChanged();
         }

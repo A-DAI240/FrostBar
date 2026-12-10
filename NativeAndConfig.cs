@@ -148,6 +148,7 @@ namespace FrostBar
     public static class Native
     {
         public const int WS_EX_TOPMOST = 0x00000008;
+        public const int WS_EX_TRANSPARENT = 0x00000020;
         public const int WS_EX_TOOLWINDOW = 0x00000080;
         public const int WS_EX_APPWINDOW = 0x00040000;
         public const int WS_EX_NOACTIVATE = 0x08000000;
@@ -190,15 +191,47 @@ namespace FrostBar
         public const byte VK_SHIFT = 0x10;
         public const byte VK_LSHIFT = 0xA0;
         public const byte VK_ESCAPE = 0x1B;
+        public const byte VK_RETURN = 0x0D;
+        public const byte VK_MEDIA_NEXT_TRACK = 0xB0;
+        public const byte VK_MEDIA_PREV_TRACK = 0xB1;
+        public const byte VK_MEDIA_PLAY_PAUSE = 0xB3;
         public const byte VK_SPACE = 0x20;
+        public const byte VK_TAB = 0x09;
+        public const byte VK_LEFT = 0x25;
+        public const byte VK_UP = 0x26;
+        public const byte VK_RIGHT = 0x27;
+        public const byte VK_DOWN = 0x28;
+        public const byte VK_LMENU = 0xA4;
+        public const byte VK_RMENU = 0xA5;
         public const byte VK_LWIN = 0x5B;
         public const byte VK_RWIN = 0x5C;
         public const byte VK_F24 = 0x87;
+        public const byte VK_DELETE = 0x2E;
+        public const byte VK_W = 0x57;
         public const byte VK_D = 0x44;
+        public const byte VK_V = 0x56;
         public const byte VK_X = 0x58;
         public const byte VK_A = 0x41;
         public const uint KEYEVENTF_KEYUP = 0x0002;
         public const uint INPUT_KEYBOARD = 1;
+        public const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
+        public const uint MOUSEEVENTF_LEFTUP = 0x0004;
+
+        [DllImport("user32.dll")]
+        public static extern bool SetCursorPos(int X, int Y);
+
+        [DllImport("user32.dll")]
+        public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);
+
+        public static void ClickScreenPointAndRestore(int x, int y)
+        {
+            POINT prev;
+            bool hasPrev = GetCursorPos(out prev);
+            SetCursorPos(x, y);
+            mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, UIntPtr.Zero);
+            mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, UIntPtr.Zero);
+            if (hasPrev) SetCursorPos(prev.X, prev.Y);
+        }
 
         [StructLayout(LayoutKind.Sequential)]
         public struct KEYBDINPUT
@@ -233,6 +266,9 @@ namespace FrostBar
         [DllImport("user32.dll")]
         public static extern uint MapVirtualKey(uint uCode, uint uMapType);
 
+        public static readonly UIntPtr FROSTBAR_SYNTH_EXTRA_U = new UIntPtr(0x46525354u);
+        public static readonly IntPtr FROSTBAR_SYNTH_EXTRA_I = new IntPtr(0x46525354);
+
         public static void SendKeyTap(ushort vk)
         {
             ushort scan = (ushort)MapVirtualKey(vk, 0);
@@ -241,11 +277,13 @@ namespace FrostBar
             inputs[0].u.ki.wVk = vk;
             inputs[0].u.ki.wScan = scan;
             inputs[0].u.ki.dwFlags = 0;
+            inputs[0].u.ki.dwExtraInfo = FROSTBAR_SYNTH_EXTRA_I;
 
             inputs[1].type = INPUT_KEYBOARD;
             inputs[1].u.ki.wVk = vk;
             inputs[1].u.ki.wScan = scan;
             inputs[1].u.ki.dwFlags = KEYEVENTF_KEYUP;
+            inputs[1].u.ki.dwExtraInfo = FROSTBAR_SYNTH_EXTRA_I;
 
             SendInput(2, inputs, Marshal.SizeOf(typeof(INPUT)));
         }
@@ -259,20 +297,24 @@ namespace FrostBar
             inputs[0].type = INPUT_KEYBOARD;
             inputs[0].u.ki.wVk = modVk;
             inputs[0].u.ki.wScan = modScan;
+            inputs[0].u.ki.dwExtraInfo = FROSTBAR_SYNTH_EXTRA_I;
 
             inputs[1].type = INPUT_KEYBOARD;
             inputs[1].u.ki.wVk = keyVk;
             inputs[1].u.ki.wScan = keyScan;
+            inputs[1].u.ki.dwExtraInfo = FROSTBAR_SYNTH_EXTRA_I;
 
             inputs[2].type = INPUT_KEYBOARD;
             inputs[2].u.ki.wVk = keyVk;
             inputs[2].u.ki.wScan = keyScan;
             inputs[2].u.ki.dwFlags = KEYEVENTF_KEYUP;
+            inputs[2].u.ki.dwExtraInfo = FROSTBAR_SYNTH_EXTRA_I;
 
             inputs[3].type = INPUT_KEYBOARD;
             inputs[3].u.ki.wVk = modVk;
             inputs[3].u.ki.wScan = modScan;
             inputs[3].u.ki.dwFlags = KEYEVENTF_KEYUP;
+            inputs[3].u.ki.dwExtraInfo = FROSTBAR_SYNTH_EXTRA_I;
 
             SendInput(4, inputs, Marshal.SizeOf(typeof(INPUT)));
         }
@@ -283,6 +325,21 @@ namespace FrostBar
         public const int IMC_GETOPENSTATUS = 0x0005;
         public const int IMC_SETOPENSTATUS = 0x0006;
         public const int IME_CMODE_NATIVE = 0x0001;
+
+        public const int HSHELL_REDRAW = 6;
+        public const int HSHELL_FLASH = 0x8006;
+        public const uint EVENT_OBJECT_SHOW = 0x8002;
+        public const uint EVENT_OBJECT_NAMECHANGE = 0x800C;
+        public const uint EVENT_OBJECT_UNCLOAKED = 0x8018;
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool RegisterShellHookWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool DeregisterShellHookWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern uint RegisterWindowMessage(string lpString);
 
         public const uint SHGFI_ICON = 0x000000100;
         public const uint SHGFI_SYSICONINDEX = 0x000004000;
@@ -363,6 +420,71 @@ namespace FrostBar
         [DllImport("dwmapi.dll")]
         public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
 
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmSetWindowAttribute(IntPtr hwnd, int dwAttribute, ref int pvAttribute, int cbAttribute);
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct DWM_THUMBNAIL_PROPERTIES
+        {
+            public int dwFlags;
+            public RECT rcDestination;
+            public RECT rcSource;
+            public byte opacity;
+            [MarshalAs(UnmanagedType.Bool)]
+            public bool fVisible;
+            [MarshalAs(UnmanagedType.Bool)]
+            public bool fSourceClientAreaOnly;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct PSIZE
+        {
+            public int x;
+            public int y;
+        }
+
+        public const int DWM_TNP_RECTDESTINATION = 0x00000001;
+        public const int DWM_TNP_RECTSOURCE = 0x00000002;
+        public const int DWM_TNP_OPACITY = 0x00000004;
+        public const int DWM_TNP_VISIBLE = 0x00000008;
+        public const int DWM_TNP_SOURCECLIENTAREAONLY = 0x00000010;
+        public const int DWMWA_TRANSITIONS_FORCEDISABLED = 3;
+        public const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
+        public const int DWMWA_BORDER_COLOR = 34;
+        public const int DWMWCP_ROUND = 2;
+        public const int DWMWA_COLOR_NONE = unchecked((int)0xFFFFFFFE);
+
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmRegisterThumbnail(IntPtr hwndDestination, IntPtr hwndSource, out IntPtr phThumbnailId);
+
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmUnregisterThumbnail(IntPtr hThumbnailId);
+
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmUpdateThumbnailProperties(IntPtr hThumbnailId, ref DWM_THUMBNAIL_PROPERTIES ptnProperties);
+
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmQueryThumbnailSourceSize(IntPtr hThumbnailId, out PSIZE pSize);
+
+        [DllImport("gdi32.dll")]
+        public static extern IntPtr CreateRoundRectRgn(int nLeftRect, int nTopRect, int nRightRect, int nBottomRect, int nWidthEllipse, int nHeightEllipse);
+
+        [DllImport("user32.dll")]
+        public static extern int SetWindowRgn(IntPtr hWnd, IntPtr hRgn, bool bRedraw);
+
+        /// <summary>
+        /// Injects a harmless unassigned key-up (VK_F24) tagged with FROSTBAR_SYNTH_EXTRA_U
+        /// so releasing Alt after swallowing Alt+Tab never activates the foreground app's menu bar.
+        /// </summary>
+        public static void SuppressAltMenuActivation()
+        {
+            try
+            {
+                keybd_event(VK_F24, 0, KEYEVENTF_KEYUP, FROSTBAR_SYNTH_EXTRA_U);
+            }
+            catch { }
+        }
+
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         public static extern bool SystemParametersInfo(uint uiAction, uint uiParam, StringBuilder pvParam, uint fWinIni);
 
@@ -389,6 +511,21 @@ namespace FrostBar
 
         [DllImport("user32.dll")]
         public static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
+
+        [DllImport("user32.dll", EntryPoint = "SetWindowLongPtr")]
+        private static extern IntPtr SetWindowLongPtr64(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+
+        [DllImport("user32.dll", EntryPoint = "SetWindowLong")]
+        private static extern IntPtr SetWindowLong32(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+
+        public const int GWLP_HWNDPARENT = -8;
+        public const int SC_MINIMIZE = 0xF020;
+
+        public static IntPtr SetWindowLongPtrSafe(IntPtr hWnd, int nIndex, IntPtr dwNewLong)
+        {
+            if (IntPtr.Size == 8) return SetWindowLongPtr64(hWnd, nIndex, dwNewLong);
+            return SetWindowLong32(hWnd, nIndex, dwNewLong);
+        }
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         public static extern int GetWindowTextLength(IntPtr hWnd);
@@ -452,21 +589,39 @@ namespace FrostBar
 
         // True when the foreground app owns the whole monitor: a borderless
         // fullscreen game/video, an exclusive Direct3D fullscreen app, or a
-        // presentation. A merely maximized window still has a caption and
-        // does not count, so normal desktop work never triggers game mode.
+        // presentation. When referenceHwnd is provided, only triggers if the
+        // fullscreen app is on the SAME monitor as FrostBar (multi-monitor safe).
         public static bool IsForegroundFullscreen()
         {
+            return IsForegroundFullscreen(IntPtr.Zero);
+        }
+
+        public static bool IsForegroundFullscreen(IntPtr referenceHwnd)
+        {
+            IntPtr refMonitor = (referenceHwnd != IntPtr.Zero)
+                ? MonitorFromWindow(referenceHwnd, MONITOR_DEFAULTTONEAREST)
+                : IntPtr.Zero;
+
+            IntPtr fg = GetForegroundWindow();
+
             try
             {
                 int state;
                 // QUNS_RUNNING_D3D_FULL_SCREEN = 3, QUNS_PRESENTATION_MODE = 4
                 if (SHQueryUserNotificationState(out state) == 0 && (state == 3 || state == 4))
+                {
+                    if (refMonitor != IntPtr.Zero && fg != IntPtr.Zero)
+                    {
+                        IntPtr fgMon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+                        if (fgMon != IntPtr.Zero && fgMon != refMonitor)
+                            return false;
+                    }
                     return true;
+                }
             }
             catch { }
 
-            IntPtr fg = GetForegroundWindow();
-            if (fg == IntPtr.Zero || !IsWindowVisible(fg) || IsIconic(fg) || IsZoomed(fg))
+            if (fg == IntPtr.Zero || !IsWindowVisible(fg) || IsIconic(fg))
                 return false;
 
             uint pid;
@@ -482,13 +637,17 @@ namespace FrostBar
                 return false;
 
             int style = GetWindowLong(fg, GWL_STYLE);
-            if ((style & WS_CAPTION) != 0) return false;
+            // Exclude maximized desktop apps (they are handled by Smart AutoHide so moving
+            // the mouse to the edge can still reveal the Dock!). Only true un-zoomed borderless
+            // fullscreen games without a caption trigger full Game-Mode hide.
+            if (IsZoomed(fg) || (style & WS_CAPTION) != 0) return false;
 
             RECT r;
             if (!GetWindowRect(fg, out r)) return false;
 
             IntPtr monitor = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
             if (monitor == IntPtr.Zero) return false;
+            if (refMonitor != IntPtr.Zero && monitor != refMonitor) return false;
 
             MONITORINFO mi = new MONITORINFO();
             mi.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
@@ -570,6 +729,357 @@ namespace FrostBar
         public static extern bool GetCursorPos(out POINT lpPoint);
 
         [DllImport("user32.dll")]
+        private static extern IntPtr GetDC(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+
+        [DllImport("gdi32.dll")]
+        private static extern int GetDeviceCaps(IntPtr hdc, int nIndex);
+
+        private const int LOGPIXELSX = 88;
+        private const int LOGPIXELSY = 90;
+
+        [DllImport("user32.dll")]
+        private static extern int GetSystemMetrics(int nIndex);
+
+        private const int SM_CXSCREEN = 0;
+        private const int SM_CYSCREEN = 1;
+
+        /// <summary>
+        /// Reliably resolves the exact ratio between Win32 pixel coordinates (GetCursorPos)
+        /// and WPF DIP coordinates (Window.Left / Top) across ALL Windows 10 &amp; Windows 11
+        /// scaling levels (100% / 125% / 150% / 175% / 200%+) — even BEFORE any Window is shown!
+        /// </summary>
+        public static void GetDpiScale(Visual preferredVisual, out double sx, out double sy)
+        {
+            sx = 1.0;
+            sy = 1.0;
+            try
+            {
+                int pxW = GetSystemMetrics(SM_CXSCREEN);
+                int pxH = GetSystemMetrics(SM_CYSCREEN);
+                double dipW = SystemParameters.PrimaryScreenWidth;
+                double dipH = SystemParameters.PrimaryScreenHeight;
+                if (pxW > 100 && pxH > 100 && dipW > 100.0 && dipH > 100.0)
+                {
+                    double rx = pxW / dipW;
+                    double ry = pxH / dipH;
+                    if (rx >= 0.5 && rx <= 4.0 && ry >= 0.5 && ry <= 4.0)
+                    {
+                        sx = rx;
+                        sy = ry;
+                        return;
+                    }
+                }
+            }
+            catch { }
+
+            try
+            {
+                PresentationSource ps = (preferredVisual != null) ? PresentationSource.FromVisual(preferredVisual) : null;
+                if ((ps == null || ps.CompositionTarget == null) && Application.Current != null && Application.Current.MainWindow != null)
+                    ps = PresentationSource.FromVisual(Application.Current.MainWindow);
+                if (ps != null && ps.CompositionTarget != null)
+                {
+                    sx = ps.CompositionTarget.TransformToDevice.M11;
+                    sy = ps.CompositionTarget.TransformToDevice.M22;
+                    if (sx > 0.1 && sy > 0.1) return;
+                }
+            }
+            catch { }
+
+            try
+            {
+                IntPtr hdc = GetDC(IntPtr.Zero);
+                if (hdc != IntPtr.Zero)
+                {
+                    try
+                    {
+                        int dx = GetDeviceCaps(hdc, LOGPIXELSX);
+                        int dy = GetDeviceCaps(hdc, LOGPIXELSY);
+                        if (dx > 0) sx = dx / 96.0;
+                        if (dy > 0) sy = dy / 96.0;
+                    }
+                    finally { ReleaseDC(IntPtr.Zero, hdc); }
+                }
+            }
+            catch { }
+        }
+
+        [DllImport("ole32.dll")]
+        public static extern int RevokeDragDrop(IntPtr hwnd);
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+        private static extern bool SHGetPathFromIDListW(IntPtr pidl, StringBuilder pszPath);
+
+        [DllImport("shell32.dll")]
+        private static extern IntPtr ILCombine(IntPtr pidl1, IntPtr pidl2);
+
+        [DllImport("shell32.dll")]
+        private static extern void ILFree(IntPtr pidl);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool OpenProcessToken(IntPtr ProcessHandle, uint DesiredAccess, out IntPtr TokenHandle);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool GetTokenInformation(IntPtr TokenHandle, int TokenInformationClass, IntPtr TokenInformation, int TokenInformationLength, out int ReturnLength);
+
+        [DllImport("advapi32.dll")]
+        private static extern IntPtr GetSidSubAuthorityCount(IntPtr pSid);
+
+        [DllImport("advapi32.dll")]
+        private static extern IntPtr GetSidSubAuthority(IntPtr pSid, uint nSubAuthority);
+
+        private const uint TOKEN_QUERY = 0x0008;
+        private const int TokenIntegrityLevel = 25;
+        private static bool? _cachedElevatedOverDesktop = null;
+
+        private static uint GetProcessIntegrityRid(IntPtr hProcess)
+        {
+            if (hProcess == IntPtr.Zero) return 0;
+            IntPtr hToken = IntPtr.Zero;
+            IntPtr buf = IntPtr.Zero;
+            try
+            {
+                if (!OpenProcessToken(hProcess, TOKEN_QUERY, out hToken) || hToken == IntPtr.Zero) return 0;
+                int len = 0;
+                GetTokenInformation(hToken, TokenIntegrityLevel, IntPtr.Zero, 0, out len);
+                if (len <= 0 || len > 4096) return 0;
+                buf = Marshal.AllocHGlobal(len);
+                if (!GetTokenInformation(hToken, TokenIntegrityLevel, buf, len, out len)) return 0;
+                IntPtr pSid = Marshal.ReadIntPtr(buf, 0);
+                if (pSid == IntPtr.Zero) return 0;
+                IntPtr pCount = GetSidSubAuthorityCount(pSid);
+                if (pCount == IntPtr.Zero) return 0;
+                byte count = Marshal.ReadByte(pCount);
+                if (count == 0) return 0;
+                IntPtr pRid = GetSidSubAuthority(pSid, (uint)(count - 1));
+                return (pRid != IntPtr.Zero) ? (uint)Marshal.ReadInt32(pRid) : 0;
+            }
+            catch { return 0; }
+            finally
+            {
+                if (buf != IntPtr.Zero) Marshal.FreeHGlobal(buf);
+                if (hToken != IntPtr.Zero) CloseHandle(hToken);
+            }
+        }
+
+        /// <summary>
+        /// Returns true when FrostBar is running at a strictly HIGHER Windows integrity level
+        /// than Explorer Desktop (e.g. run as Administrator on UAC-enabled Windows 11).
+        /// In that case, Windows UIPI blocks OLE IDropTarget from Explorer, so we MUST revoke
+        /// OLE RegisterDragDrop and use WM_DROPFILES + ChangeWindowMessageFilterEx instead!
+        /// </summary>
+        public static bool IsElevatedOverDesktop()
+        {
+            if (_cachedElevatedOverDesktop.HasValue) return _cachedElevatedOverDesktop.Value;
+            bool elevated = false;
+            try
+            {
+                uint myRid = GetProcessIntegrityRid(Process.GetCurrentProcess().Handle);
+                uint deskRid = 0;
+                IntPtr deskHwnd = FindDesktopHostWindow();
+                if (deskHwnd == IntPtr.Zero) deskHwnd = FindWindow("Shell_TrayWnd", null);
+                if (deskHwnd != IntPtr.Zero)
+                {
+                    uint deskPid = 0;
+                    GetWindowThreadProcessId(deskHwnd, out deskPid);
+                    if (deskPid != 0)
+                    {
+                        IntPtr hDeskProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, deskPid);
+                        if (hDeskProc != IntPtr.Zero)
+                        {
+                            try { deskRid = GetProcessIntegrityRid(hDeskProc); }
+                            finally { CloseHandle(hDeskProc); }
+                        }
+                    }
+                }
+                if (deskRid == 0)
+                {
+                    Process[] exps = Process.GetProcessesByName("explorer");
+                    for (int i = 0; i < exps.Length; i++)
+                    {
+                        try
+                        {
+                            uint r = GetProcessIntegrityRid(exps[i].Handle);
+                            if (r > 0) { deskRid = r; break; }
+                        }
+                        catch { }
+                        finally { try { exps[i].Dispose(); } catch { } }
+                    }
+                }
+                if (deskRid == 0) deskRid = 0x2000; // Default Medium IL if Explorer unreachable
+                if (myRid > 0 && myRid > deskRid) elevated = true;
+            }
+            catch { }
+            _cachedElevatedOverDesktop = elevated;
+            return elevated;
+        }
+
+        public static Func<Point, string[], string, bool> InProcessDropRouter;
+
+        /// <summary>
+        /// Configures optimal file drag-drop for BOTH standard Medium-IL and elevated Admin-IL
+        /// Windows 10/11 sessions:
+        /// - Elevated over Explorer: revokes OLE IDropTarget (which UIPI blocks) so Explorer
+        ///   automatically delivers WM_DROPFILES right through ChangeWindowMessageFilterEx!
+        /// - Same IL as Explorer: keeps pure WPF OLE AllowDrop (PreviewDragEnter/Over/Drop + Shell IDList).
+        /// </summary>
+        public static void EnableWindowFileDrop(IntPtr hwnd, Window wpfWindow)
+        {
+            if (hwnd == IntPtr.Zero) return;
+            if (IsElevatedOverDesktop())
+            {
+                if (wpfWindow != null) wpfWindow.AllowDrop = false;
+                try { RevokeDragDrop(hwnd); } catch { }
+                AllowDropMessages(hwnd);
+            }
+            else
+            {
+                if (wpfWindow != null && !wpfWindow.AllowDrop) wpfWindow.AllowDrop = true;
+            }
+        }
+
+        public static DragDropEffects PickSupportedDropEffect(DragDropEffects allowed)
+        {
+            if ((allowed & DragDropEffects.Move) != 0) return DragDropEffects.Move;
+            if ((allowed & DragDropEffects.Copy) != 0) return DragDropEffects.Copy;
+            if ((allowed & DragDropEffects.Link) != 0) return DragDropEffects.Link;
+            return DragDropEffects.None;
+        }
+
+        public static string[] ExtractDroppedFilePaths(IDataObject data)
+        {
+            if (data == null) return null;
+            try
+            {
+                if (data.GetDataPresent(DataFormats.FileDrop))
+                {
+                    string[] files = data.GetData(DataFormats.FileDrop) as string[];
+                    if (files != null && files.Length > 0) return files;
+                }
+                if (data.GetDataPresent("FileNameW"))
+                {
+                    string[] filesW = data.GetData("FileNameW") as string[];
+                    if (filesW != null && filesW.Length > 0) return filesW;
+                }
+                if (data.GetDataPresent("Shell IDList Array"))
+                {
+                    MemoryStream ms = data.GetData("Shell IDList Array") as MemoryStream;
+                    if (ms != null)
+                    {
+                        byte[] buf = ms.ToArray();
+                        string[] parsed = ParseShellIdListArray(buf);
+                        if (parsed != null && parsed.Length > 0) return parsed;
+                    }
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        private static string[] ParseShellIdListArray(byte[] buf)
+        {
+            if (buf == null || buf.Length < 12) return null;
+            GCHandle handle = GCHandle.Alloc(buf, GCHandleType.Pinned);
+            try
+            {
+                IntPtr basePtr = handle.AddrOfPinnedObject();
+                int count = Marshal.ReadInt32(basePtr, 0);
+                if (count <= 0 || count > 128 || buf.Length < (count + 2) * 4) return null;
+                int parentOff = Marshal.ReadInt32(basePtr, 4);
+                if (parentOff <= 0 || parentOff >= buf.Length) return null;
+                IntPtr parentPidl = new IntPtr(basePtr.ToInt64() + parentOff);
+
+                List<string> results = new List<string>();
+                for (int i = 0; i < count; i++)
+                {
+                    int itemOff = Marshal.ReadInt32(basePtr, (i + 2) * 4);
+                    if (itemOff <= 0 || itemOff >= buf.Length) continue;
+                    IntPtr childPidl = new IntPtr(basePtr.ToInt64() + itemOff);
+                    IntPtr fullPidl = ILCombine(parentPidl, childPidl);
+                    if (fullPidl != IntPtr.Zero)
+                    {
+                        try
+                        {
+                            StringBuilder sb = new StringBuilder(1024);
+                            if (SHGetPathFromIDListW(fullPidl, sb) && sb.Length > 0)
+                                results.Add(sb.ToString());
+                        }
+                        finally { ILFree(fullPidl); }
+                    }
+                }
+                return results.Count > 0 ? results.ToArray() : null;
+            }
+            catch { return null; }
+            finally { handle.Free(); }
+        }
+
+        public const int WM_DROPFILES = 0x0233;
+        private const uint WM_COPYDATA = 0x004A;
+        private const uint WM_COPYGLOBALDATA = 0x0049;
+        private const uint MSGFLT_ALLOW = 1;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct CHANGEFILTERSTRUCT
+        {
+            public uint cbSize;
+            public uint ExtStatus;
+        }
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool ChangeWindowMessageFilterEx(IntPtr hWnd, uint msg, uint action, ref CHANGEFILTERSTRUCT changeInfo);
+
+        [DllImport("shell32.dll")]
+        public static extern void DragAcceptFiles(IntPtr hWnd, bool fAccept);
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+        public static extern uint DragQueryFile(IntPtr hDrop, uint iFile, StringBuilder lpszFile, uint cch);
+
+        [DllImport("shell32.dll")]
+        public static extern void DragFinish(IntPtr hDrop);
+
+        /// <summary>
+        /// Allows WM_DROPFILES across UIPI integrity boundaries on Windows 11 (e.g. if FrostBar
+        /// is run elevated while Desktop Explorer runs at Medium integrity).
+        /// </summary>
+        public static void AllowDropMessages(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return;
+            try
+            {
+                CHANGEFILTERSTRUCT cfs = new CHANGEFILTERSTRUCT { cbSize = (uint)Marshal.SizeOf(typeof(CHANGEFILTERSTRUCT)) };
+                ChangeWindowMessageFilterEx(hwnd, (uint)WM_DROPFILES, MSGFLT_ALLOW, ref cfs);
+                ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA, MSGFLT_ALLOW, ref cfs);
+                ChangeWindowMessageFilterEx(hwnd, WM_COPYGLOBALDATA, MSGFLT_ALLOW, ref cfs);
+                DragAcceptFiles(hwnd, true);
+            }
+            catch { }
+        }
+
+        public static string[] ExtractDropFiles(IntPtr hDrop)
+        {
+            if (hDrop == IntPtr.Zero) return new string[0];
+            try
+            {
+                uint count = DragQueryFile(hDrop, 0xFFFFFFFFu, null, 0);
+                if (count == 0 || count > 256) return new string[0];
+                string[] result = new string[count];
+                for (uint i = 0; i < count; i++)
+                {
+                    uint len = DragQueryFile(hDrop, i, null, 0);
+                    StringBuilder sb = new StringBuilder((int)len + 2);
+                    DragQueryFile(hDrop, i, sb, (uint)sb.Capacity);
+                    result[i] = sb.ToString();
+                }
+                return result;
+            }
+            catch { return new string[0]; }
+            finally { try { DragFinish(hDrop); } catch { } }
+        }
+
+        [DllImport("user32.dll")]
         public static extern bool DestroyIcon(IntPtr hIcon);
 
         [DllImport("user32.dll")]
@@ -640,6 +1150,61 @@ namespace FrostBar
         public static extern bool AllowSetForegroundWindow(uint dwProcessId);
 
         [DllImport("user32.dll")]
+        public static extern bool BringWindowToTop(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+
+        [DllImport("kernel32.dll")]
+        public static extern uint GetCurrentThreadId();
+
+        public static bool ForceActivateWindow(IntPtr targetHwnd)
+        {
+            if (targetHwnd == IntPtr.Zero || !IsWindow(targetHwnd)) return false;
+            uint targetPid;
+            uint targetTid = GetWindowThreadProcessId(targetHwnd, out targetPid);
+            if (targetPid != 0) AllowSetForegroundWindow(targetPid);
+
+            IntPtr curFg = GetForegroundWindow();
+            uint curFgPid;
+            uint curFgTid = (curFg != IntPtr.Zero) ? GetWindowThreadProcessId(curFg, out curFgPid) : 0;
+            uint myTid = GetCurrentThreadId();
+
+            bool attachedFg = false;
+            bool attachedTarget = false;
+            try
+            {
+                if (curFgTid != 0 && curFgTid != myTid)
+                    attachedFg = AttachThreadInput(myTid, curFgTid, true);
+                if (targetTid != 0 && targetTid != myTid && targetTid != curFgTid)
+                    attachedTarget = AttachThreadInput(myTid, targetTid, true);
+
+                if (IsIconic(targetHwnd))
+                    ShowWindow(targetHwnd, SW_RESTORE);
+                else
+                    ShowWindow(targetHwnd, SW_SHOW);
+
+                BringWindowToTop(targetHwnd);
+                SetForegroundWindow(targetHwnd);
+            }
+            finally
+            {
+                if (attachedTarget) AttachThreadInput(myTid, targetTid, false);
+                if (attachedFg) AttachThreadInput(myTid, curFgTid, false);
+            }
+
+            IntPtr afterFg = GetForegroundWindow();
+            if (afterFg == targetHwnd) return true;
+            if (afterFg != IntPtr.Zero && targetPid != 0)
+            {
+                uint afterPid;
+                GetWindowThreadProcessId(afterFg, out afterPid);
+                if (afterPid == targetPid) return true;
+            }
+            return false;
+        }
+
+        [DllImport("user32.dll")]
         public static extern bool SendNotifyMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
 
         [DllImport("user32.dll")]
@@ -650,6 +1215,80 @@ namespace FrostBar
 
         [DllImport("user32.dll")]
         public static extern IntPtr WindowFromPoint(POINT point);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetParent(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+        public static readonly IntPtr HWND_BOTTOM = new IntPtr(1);
+        public static readonly IntPtr HWND_NOTOPMOST = new IntPtr(-2);
+        public const uint GW_HWNDPREV = 3;
+        public const uint LVM_GETSELECTEDCOUNT = 0x1032;
+        public const uint SWP_NOSIZE = 0x0001;
+        public const uint SWP_NOMOVE = 0x0002;
+        public const uint SWP_NOZORDER = 0x0004;
+        public const uint SWP_NOACTIVATE = 0x0010;
+        public const int WM_WINDOWPOSCHANGING = 0x0046;
+        public const int WM_MOUSEMOVE = 0x0200;
+
+        public static IntPtr FindDesktopHostWindow()
+        {
+            try
+            {
+                IntPtr progman = FindWindow("Progman", null);
+                if (progman != IntPtr.Zero && FindWindowEx(progman, IntPtr.Zero, "SHELLDLL_DefView", null) != IntPtr.Zero)
+                    return progman;
+                IntPtr worker = IntPtr.Zero;
+                while ((worker = FindWindowEx(IntPtr.Zero, worker, "WorkerW", null)) != IntPtr.Zero)
+                {
+                    if (FindWindowEx(worker, IntPtr.Zero, "SHELLDLL_DefView", null) != IntPtr.Zero)
+                        return worker;
+                }
+                return progman;
+            }
+            catch { return IntPtr.Zero; }
+        }
+
+        public static bool IsPointOnDesktopSurface(POINT pt, out IntPtr hitListView)
+        {
+            hitListView = IntPtr.Zero;
+            try
+            {
+                IntPtr h = WindowFromPoint(pt);
+                if (h == IntPtr.Zero) return false;
+                StringBuilder sb = new StringBuilder(64);
+                GetClassName(h, sb, sb.Capacity);
+                string cls = sb.ToString();
+                if (string.Equals(cls, "Progman", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(cls, "WorkerW", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(cls, "SHELLDLL_DefView", StringComparison.OrdinalIgnoreCase))
+                    return true;
+                if (string.Equals(cls, "SysListView32", StringComparison.OrdinalIgnoreCase))
+                {
+                    IntPtr p = GetParent(h);
+                    if (p != IntPtr.Zero)
+                    {
+                        sb.Length = 0;
+                        GetClassName(p, sb, sb.Capacity);
+                        if (string.Equals(sb.ToString(), "SHELLDLL_DefView", StringComparison.OrdinalIgnoreCase))
+                        {
+                            hitListView = h;
+                            return true;
+                        }
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        public static bool IsPointOnDesktopSurface(POINT pt)
+        {
+            IntPtr dummy;
+            return IsPointOnDesktopSurface(pt, out dummy);
+        }
 
         // Low-level global keyboard & mouse hooks (for Ctrl Radial Wheel + wheel page flip)
         public const int WH_KEYBOARD_LL = 13;
@@ -719,6 +1358,20 @@ namespace FrostBar
 
         [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
         public static extern int SHEmptyRecycleBin(IntPtr hwnd, string pszRootPath, uint dwFlags);
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+        public static extern void SHChangeNotify(uint wEventId, uint uFlags, string dwItem1, string dwItem2);
+
+        public static void NotifyShellDirUpdated(string dirPath)
+        {
+            try
+            {
+                if (!string.IsNullOrEmpty(dirPath))
+                    SHChangeNotify(0x00001000 /* SHCNE_UPDATEDIR */, 0x0005 /* SHCNF_PATHW */, dirPath, null);
+                SHChangeNotify(0x08000000 /* SHCNE_ASSOCCHANGED */, 0x0000 /* SHCNF_IDLIST */, null, null);
+            }
+            catch { }
+        }
 
         public static void OpenThisPc()
         {
@@ -823,18 +1476,18 @@ namespace FrostBar
                 PostMessage(tray, WM_SYSCOMMAND, new IntPtr(SC_TASKLIST), IntPtr.Zero);
                 return;
             }
-            keybd_event(VK_CONTROL, 0, 0, UIntPtr.Zero);
-            keybd_event(VK_ESCAPE, 0, 0, UIntPtr.Zero);
-            keybd_event(VK_ESCAPE, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
-            keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+            keybd_event(VK_CONTROL, 0, 0, FROSTBAR_SYNTH_EXTRA_U);
+            keybd_event(VK_ESCAPE, 0, 0, FROSTBAR_SYNTH_EXTRA_U);
+            keybd_event(VK_ESCAPE, 0, KEYEVENTF_KEYUP, FROSTBAR_SYNTH_EXTRA_U);
+            keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, FROSTBAR_SYNTH_EXTRA_U);
         }
 
         public static void SendWinCombo(byte vk)
         {
-            keybd_event(VK_LWIN, 0, 0, UIntPtr.Zero);
-            keybd_event(vk, 0, 0, UIntPtr.Zero);
-            keybd_event(vk, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
-            keybd_event(VK_LWIN, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+            keybd_event(VK_LWIN, 0, 0, FROSTBAR_SYNTH_EXTRA_U);
+            keybd_event(vk, 0, 0, FROSTBAR_SYNTH_EXTRA_U);
+            keybd_event(vk, 0, KEYEVENTF_KEYUP, FROSTBAR_SYNTH_EXTRA_U);
+            keybd_event(VK_LWIN, 0, KEYEVENTF_KEYUP, FROSTBAR_SYNTH_EXTRA_U);
         }
 
         private static IntPtr FindDesktopShellView()
@@ -949,67 +1602,181 @@ namespace FrostBar
             int GetMute([MarshalAs(UnmanagedType.Bool)] out bool pbMute);
         }
 
-        private static IAudioEndpointVolume GetEndpoint()
+        [Guid("C02216F6-8C67-4B5B-9D00-D008E73E0064")]
+        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IAudioMeterInformation
         {
+            int GetPeakValue(out float pfPeak);
+            int GetMeteringChannelCount(out int pnChannelCount);
+            int GetChannelsPeakValues(int u32ChannelCount, [MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 0), Out] float[] afPeakValues);
+            int QueryHardwareSupport(out uint pdwHardwareSupportMask);
+        }
+
+        private static IAudioMeterInformation _cachedMeter;
+        private static IAudioEndpointVolume _cachedEndpoint;
+        private static readonly float[] _meterChannels = new float[2];
+        private static DateTime _meterRetryUtc = DateTime.MinValue;
+        private static DateTime _endpointRetryUtc = DateTime.MinValue;
+
+        private static IAudioMeterInformation GetMeter()
+        {
+            if (_cachedMeter != null) return _cachedMeter;
+            if (DateTime.UtcNow < _meterRetryUtc) return null;
             try
             {
                 IMMDeviceEnumerator enumerator = (IMMDeviceEnumerator)(new MMDeviceEnumeratorComObject());
                 IMMDevice device;
                 int hr = enumerator.GetDefaultAudioEndpoint(0, 1, out device);
                 Marshal.ReleaseComObject(enumerator);
-                if (hr != 0 || device == null) return null;
+                if (hr != 0 || device == null) { _meterRetryUtc = DateTime.UtcNow.AddSeconds(3); return null; }
+
+                Guid iid = new Guid("C02216F6-8C67-4B5B-9D00-D008E73E0064");
+                object obj;
+                hr = device.Activate(ref iid, 23, IntPtr.Zero, out obj);
+                Marshal.ReleaseComObject(device);
+                if (hr != 0) { _meterRetryUtc = DateTime.UtcNow.AddSeconds(3); return null; }
+                _cachedMeter = obj as IAudioMeterInformation;
+                return _cachedMeter;
+            }
+            catch
+            {
+                _meterRetryUtc = DateTime.UtcNow.AddSeconds(3);
+                return null;
+            }
+        }
+
+        public static void ResetAudioMeter()
+        {
+            if (_cachedMeter != null)
+            {
+                try { Marshal.ReleaseComObject(_cachedMeter); } catch { }
+                _cachedMeter = null;
+            }
+            if (_cachedEndpoint != null)
+            {
+                try { Marshal.ReleaseComObject(_cachedEndpoint); } catch { }
+                _cachedEndpoint = null;
+            }
+        }
+
+        public static bool GetStereoPeaks(out float master, out float left, out float right)
+        {
+            master = 0f; left = 0f; right = 0f;
+            IAudioMeterInformation meter = GetMeter();
+            if (meter == null) return false;
+            try
+            {
+                if (meter.GetPeakValue(out master) != 0)
+                {
+                    ResetAudioMeter();
+                    return false;
+                }
+                int chCount;
+                if (meter.GetMeteringChannelCount(out chCount) == 0 && chCount >= 2 &&
+                    meter.GetChannelsPeakValues(2, _meterChannels) == 0)
+                {
+                    left = _meterChannels[0];
+                    right = _meterChannels[1];
+                }
+                else
+                {
+                    left = master;
+                    right = master;
+                }
+                return true;
+            }
+            catch
+            {
+                ResetAudioMeter();
+                return false;
+            }
+        }
+
+        private static IAudioEndpointVolume GetCachedEndpoint()
+        {
+            if (_cachedEndpoint != null) return _cachedEndpoint;
+            if (DateTime.UtcNow < _endpointRetryUtc) return null;
+            try
+            {
+                IMMDeviceEnumerator enumerator = (IMMDeviceEnumerator)(new MMDeviceEnumeratorComObject());
+                IMMDevice device;
+                int hr = enumerator.GetDefaultAudioEndpoint(0, 1, out device);
+                Marshal.ReleaseComObject(enumerator);
+                if (hr != 0 || device == null) { _endpointRetryUtc = DateTime.UtcNow.AddSeconds(3); return null; }
 
                 Guid iid = new Guid("5CDF2C82-841E-4546-9722-0CF74078229A");
                 object obj;
                 hr = device.Activate(ref iid, 23, IntPtr.Zero, out obj);
                 Marshal.ReleaseComObject(device);
-                if (hr != 0) return null;
-                return obj as IAudioEndpointVolume;
+                if (hr != 0) { _endpointRetryUtc = DateTime.UtcNow.AddSeconds(3); return null; }
+                _cachedEndpoint = obj as IAudioEndpointVolume;
+                return _cachedEndpoint;
             }
-            catch { return null; }
+            catch
+            {
+                _endpointRetryUtc = DateTime.UtcNow.AddSeconds(3);
+                return null;
+            }
         }
 
-        public static int GetVolumePercent()
+        private static void ResetCachedEndpoint()
         {
-            IAudioEndpointVolume ep = GetEndpoint();
-            if (ep == null) return 50;
+            if (_cachedEndpoint != null)
+            {
+                try { Marshal.ReleaseComObject(_cachedEndpoint); } catch { }
+                _cachedEndpoint = null;
+            }
+        }
+
+        public static void GetVolumeAndMute(out int percent, out bool muted)
+        {
+            percent = 50;
+            muted = false;
+            IAudioEndpointVolume ep = GetCachedEndpoint();
+            if (ep == null) return;
             try
             {
                 float level;
                 if (ep.GetMasterVolumeLevelScalar(out level) == 0)
-                    return Math.Max(0, Math.Min(100, (int)Math.Round(level * 100f)));
-                return 50;
+                    percent = Math.Max(0, Math.Min(100, (int)Math.Round(level * 100f)));
+                else
+                    ResetCachedEndpoint();
+
+                if (_cachedEndpoint != null)
+                {
+                    bool m;
+                    if (_cachedEndpoint.GetMute(out m) == 0) muted = m;
+                    else ResetCachedEndpoint();
+                }
             }
-            catch { return 50; }
-            finally { try { Marshal.ReleaseComObject(ep); } catch { } }
+            catch { ResetCachedEndpoint(); }
+        }
+
+        public static int GetVolumePercent()
+        {
+            int p; bool m;
+            GetVolumeAndMute(out p, out m);
+            return p;
         }
 
         public static void SetVolumePercent(int percent)
         {
-            IAudioEndpointVolume ep = GetEndpoint();
+            IAudioEndpointVolume ep = GetCachedEndpoint();
             if (ep == null) return;
             try
             {
                 float scalar = Math.Max(0f, Math.Min(1f, percent / 100f));
-                ep.SetMasterVolumeLevelScalar(scalar, Guid.Empty);
+                if (ep.SetMasterVolumeLevelScalar(scalar, Guid.Empty) != 0) { ResetCachedEndpoint(); return; }
                 if (percent > 0) ep.SetMute(false, Guid.Empty);
             }
-            catch { }
-            finally { try { Marshal.ReleaseComObject(ep); } catch { } }
+            catch { ResetCachedEndpoint(); }
         }
 
         public static bool IsMuted()
         {
-            IAudioEndpointVolume ep = GetEndpoint();
-            if (ep == null) return false;
-            try
-            {
-                bool muted;
-                if (ep.GetMute(out muted) == 0) return muted;
-                return false;
-            }
-            catch { return false; }
-            finally { try { Marshal.ReleaseComObject(ep); } catch { } }
+            int p; bool m;
+            GetVolumeAndMute(out p, out m);
+            return m;
         }
 
         [DllImport("winmm.dll", CharSet = CharSet.Unicode)]
@@ -1035,16 +1802,17 @@ namespace FrostBar
 
         public static void ToggleMute()
         {
-            IAudioEndpointVolume ep = GetEndpoint();
+            IAudioEndpointVolume ep = GetCachedEndpoint();
             if (ep == null) return;
             try
             {
                 bool muted;
                 if (ep.GetMute(out muted) == 0)
                     ep.SetMute(!muted, Guid.Empty);
+                else
+                    ResetCachedEndpoint();
             }
-            catch { }
-            finally { try { Marshal.ReleaseComObject(ep); } catch { } }
+            catch { ResetCachedEndpoint(); }
         }
     }
 
@@ -1514,6 +2282,7 @@ namespace FrostBar
     {
         private static readonly object SyncRoot = new object();
         private const long MaxLogBytes = 1024 * 1024;
+        private static Exception _lastLoggedException;
 
         public static void Write(string message)
         {
@@ -1524,12 +2293,29 @@ namespace FrostBar
         {
             try
             {
-                string line = string.Format("{0:yyyy-MM-dd HH:mm:ss} {1}{2}",
-                    DateTime.Now,
-                    message,
-                    ex == null ? "" : " | " + ex.GetType().Name + ": " + ex.Message);
                 lock (SyncRoot)
                 {
+                    if (ex != null && ReferenceEquals(ex, _lastLoggedException))
+                        return;
+                    if (ex != null) _lastLoggedException = ex;
+
+                    string detail = "";
+                    if (ex != null)
+                    {
+                        var w32 = ex as System.ComponentModel.Win32Exception;
+                        string errCode = w32 != null ? (" [Win32Error=" + w32.NativeErrorCode + "]") : "";
+                        detail = " | " + ex.GetType().Name + errCode + ": " + ex.Message;
+                        if (!string.IsNullOrEmpty(ex.StackTrace))
+                            detail += Environment.NewLine + ex.StackTrace;
+                        if (ex.InnerException != null)
+                            detail += Environment.NewLine + "  Inner: " + ex.InnerException.ToString();
+                    }
+
+                    string line = string.Format("{0:yyyy-MM-dd HH:mm:ss} {1}{2}",
+                        DateTime.Now,
+                        message,
+                        detail);
+
                     if (!TryAppend(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "FrostBar.log"), line))
                     {
                         string dir = Path.Combine(
@@ -1991,26 +2777,130 @@ namespace FrostBar
         }
     }
 
+    public class ShortcutInfo
+    {
+        public string TargetPath;
+        public string Arguments;
+        public string IconLocationPath;
+    }
+
     public static class ShortcutHelper
     {
+        private static readonly Dictionary<string, ShortcutInfo> _infoCache = new Dictionary<string, ShortcutInfo>(StringComparer.OrdinalIgnoreCase);
+
+        private static readonly HashSet<string> _genericHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "python.exe", "pythonw.exe", "py.exe", "pyw.exe",
+            "cmd.exe", "powershell.exe", "pwsh.exe",
+            "wscript.exe", "cscript.exe", "mshta.exe",
+            "javaw.exe", "java.exe", "node.exe", "electron.exe",
+            "chrome_proxy.exe", "msedge_proxy.exe", "explorer.exe", "rundll32.exe"
+        };
+
+        public static bool IsGenericHostExe(string exePath)
+        {
+            if (string.IsNullOrEmpty(exePath)) return false;
+            try { return _genericHosts.Contains(Path.GetFileName(exePath)); }
+            catch { return false; }
+        }
+
+        public static ShortcutInfo InspectShortcut(string lnkPath)
+        {
+            if (string.IsNullOrEmpty(lnkPath) || !lnkPath.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
+                return null;
+
+            ShortcutInfo cached;
+            if (_infoCache.TryGetValue(lnkPath, out cached))
+                return cached;
+
+            ShortcutInfo info = new ShortcutInfo();
+            try
+            {
+                Type shellType = Type.GetTypeFromProgID("WScript.Shell");
+                if (shellType != null)
+                {
+                    object shell = Activator.CreateInstance(shellType);
+                    object shortcut = shellType.InvokeMember("CreateShortcut",
+                        System.Reflection.BindingFlags.InvokeMethod, null, shell, new object[] { lnkPath });
+                    try
+                    {
+                        object target = shortcut.GetType().InvokeMember("TargetPath",
+                            System.Reflection.BindingFlags.GetProperty, null, shortcut, null);
+                        object args = shortcut.GetType().InvokeMember("Arguments",
+                            System.Reflection.BindingFlags.GetProperty, null, shortcut, null);
+                        object iconLoc = shortcut.GetType().InvokeMember("IconLocation",
+                            System.Reflection.BindingFlags.GetProperty, null, shortcut, null);
+
+                        info.TargetPath = (target as string ?? "").Trim();
+                        info.Arguments = (args as string ?? "").Trim();
+                        string rawIcon = (iconLoc as string ?? "").Trim();
+                        if (!string.IsNullOrEmpty(rawIcon))
+                        {
+                            int comma = rawIcon.LastIndexOf(',');
+                            string icoFile = (comma >= 0 ? rawIcon.Substring(0, comma) : rawIcon).Trim().Trim('"');
+                            if (!string.IsNullOrEmpty(icoFile))
+                                info.IconLocationPath = Environment.ExpandEnvironmentVariables(icoFile).Replace('/', '\\');
+                        }
+                    }
+                    finally
+                    {
+                        Marshal.ReleaseComObject(shortcut);
+                        Marshal.ReleaseComObject(shell);
+                    }
+                }
+            }
+            catch { }
+
+            _infoCache[lnkPath] = info;
+            return info;
+        }
+
         public static string ResolveShortcut(string lnkPath)
         {
             if (string.IsNullOrEmpty(lnkPath)) return null;
             if (!lnkPath.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) return lnkPath;
-            try
+            ShortcutInfo info = InspectShortcut(lnkPath);
+            return (info != null && !string.IsNullOrEmpty(info.TargetPath)) ? info.TargetPath : null;
+        }
+
+        /// <summary>
+        /// Resolves the ideal path to store in PinnedPaths.
+        /// Plain app shortcuts (e.g. WeChat.lnk -> WeChat.exe with no args or custom icon) resolve to
+        /// the target .exe for clean deduplication. Shortcuts with arguments (Python/Electron/PWA),
+        /// custom external icons, or generic runtime hosts preserve the .lnk file itself so their
+        /// custom icon, display name, working directory, and launch arguments stay 100% intact!
+        /// </summary>
+        public static void TrimCache()
+        {
+            if (_infoCache.Count > 64) _infoCache.Clear();
+        }
+
+        public static string ResolvePinPath(string filePath)
+        {
+            if (string.IsNullOrEmpty(filePath)) return null;
+            if (!filePath.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) return filePath;
+
+            ShortcutInfo info = InspectShortcut(filePath);
+            if (info == null || string.IsNullOrEmpty(info.TargetPath) || !File.Exists(info.TargetPath))
+                return filePath;
+
+            if (!info.TargetPath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                return filePath;
+
+            if (!string.IsNullOrEmpty(info.Arguments))
+                return filePath;
+
+            if (IsGenericHostExe(info.TargetPath))
+                return filePath;
+
+            if (!string.IsNullOrEmpty(info.IconLocationPath))
             {
-                Type shellType = Type.GetTypeFromProgID("WScript.Shell");
-                if (shellType == null) return null;
-                object shell = Activator.CreateInstance(shellType);
-                object shortcut = shellType.InvokeMember("CreateShortcut",
-                    System.Reflection.BindingFlags.InvokeMethod, null, shell, new object[] { lnkPath });
-                object target = shortcut.GetType().InvokeMember("TargetPath",
-                    System.Reflection.BindingFlags.GetProperty, null, shortcut, null);
-                Marshal.ReleaseComObject(shortcut);
-                Marshal.ReleaseComObject(shell);
-                return target as string;
+                string normTarget = info.TargetPath.Replace('/', '\\');
+                if (!string.Equals(info.IconLocationPath, normTarget, StringComparison.OrdinalIgnoreCase))
+                    return filePath;
             }
-            catch { return null; }
+
+            return info.TargetPath;
         }
     }
 
@@ -2031,9 +2921,37 @@ namespace FrostBar
         public AutoHideMode AutoHide;
         public bool HideInFullscreen;
         public HoverEffectMode HoverEffect;
+        public bool DynamicIsland;
+        public bool ShowMusicVisualizer;
+        public bool MusicVizBorderless;
+        public double MusicVizLeft;
+        public double MusicVizTop;
+        public bool ShowWeatherWidget;
+        public bool WeatherDocked;
+        public bool WeatherBorderless;
+        public string WeatherCity;
+        public double WeatherLeft;
+        public double WeatherTop;
+        public double WeatherWidth;
+        public double WeatherHeight;
+        public bool ShowPomodoroWidget;
+        public bool PomodoroDocked;
+        public bool PomodoroBorderless;
+        public int PomodoroFocusMin;
+        public int PomodoroShortBreakMin;
+        public int PomodoroLongBreakMin;
+        public double PomodoroLeft;
+        public double PomodoroTop;
+        public double PomodoroWidth;
+        public double PomodoroHeight;
+        public bool EnableDesktopZones;
         public bool HideNativeTaskbar;
         public bool UseCustomStartMenu;
+        public bool UseGlassAltTab;
         public bool DefaultsV2Applied;
+        public bool DefaultsV3Applied;
+        public bool DefaultsV4Applied;
+        public bool DefaultsV5Applied;
         public bool ShowClock;
         public bool ShowImeIndicator;
         public bool ShowSystemControls;
@@ -2069,12 +2987,40 @@ namespace FrostBar
             CustomLeft = -1;
             CustomTop = -1;
             LockPosition = false;
-            AutoHide = AutoHideMode.Off;
+            AutoHide = AutoHideMode.Smart;
             HideInFullscreen = true;
             HoverEffect = HoverEffectMode.DockWave;
+            DynamicIsland = true;
+            ShowMusicVisualizer = true;
+            MusicVizBorderless = true;
+            MusicVizLeft = -1;
+            MusicVizTop = -1;
+            ShowWeatherWidget = true;
+            WeatherDocked = true;
+            WeatherBorderless = false;
+            WeatherCity = "";
+            WeatherLeft = -1;
+            WeatherTop = -1;
+            WeatherWidth = 0;
+            WeatherHeight = 0;
+            ShowPomodoroWidget = true;
+            PomodoroDocked = true;
+            PomodoroBorderless = false;
+            PomodoroFocusMin = 25;
+            PomodoroShortBreakMin = 5;
+            PomodoroLongBreakMin = 15;
+            PomodoroLeft = -1;
+            PomodoroTop = -1;
+            PomodoroWidth = 0;
+            PomodoroHeight = 0;
+            EnableDesktopZones = true;
             HideNativeTaskbar = true;
             UseCustomStartMenu = true;
+            UseGlassAltTab = true;
             DefaultsV2Applied = true;
+            DefaultsV3Applied = true;
+            DefaultsV4Applied = true;
+            DefaultsV5Applied = true;
             ShowClock = true;
             ShowImeIndicator = true;
             ShowSystemControls = true;
@@ -2084,7 +3030,7 @@ namespace FrostBar
             ShowTrayButton = true;
             ShowOrbButton = true;
             ShowSettingsButton = true;
-            ShowCatPet = true;
+            ShowCatPet = false;
             CatSize = 54;
             CatPack = "Cat3D";
             CatCoat = CatCoatStyle.CreamOrange;
@@ -2174,6 +3120,9 @@ namespace FrostBar
             {
                 string[] lines = File.ReadAllLines(ConfigPath, Encoding.UTF8);
                 cfg.DefaultsV2Applied = false; // set true only if the key exists
+                cfg.DefaultsV3Applied = false;
+                cfg.DefaultsV4Applied = false;
+                cfg.DefaultsV5Applied = false;
                 foreach (string raw in lines)
                 {
                     string line = raw.Trim();
@@ -2198,9 +3147,37 @@ namespace FrostBar
                     else if (key == "AutoHide") { AutoHideMode m; if (Enum.TryParse<AutoHideMode>(val, true, out m)) cfg.AutoHide = m; }
                     else if (key == "HideInFullscreen") { bool b; if (bool.TryParse(val, out b)) cfg.HideInFullscreen = b; }
                     else if (key == "HoverEffect") { HoverEffectMode h; if (Enum.TryParse<HoverEffectMode>(val, true, out h)) cfg.HoverEffect = h; }
+                    else if (key == "DynamicIsland") { bool b; if (bool.TryParse(val, out b)) cfg.DynamicIsland = b; }
+                    else if (key == "ShowMusicVisualizer") { bool b; if (bool.TryParse(val, out b)) cfg.ShowMusicVisualizer = b; }
+                    else if (key == "MusicVizBorderless") { bool b; if (bool.TryParse(val, out b)) cfg.MusicVizBorderless = b; }
+                    else if (key == "MusicVizLeft") { double d; if (double.TryParse(val, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out d)) cfg.MusicVizLeft = d; }
+                    else if (key == "MusicVizTop") { double d; if (double.TryParse(val, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out d)) cfg.MusicVizTop = d; }
+                    else if (key == "ShowWeatherWidget") { bool b; if (bool.TryParse(val, out b)) cfg.ShowWeatherWidget = b; }
+                    else if (key == "WeatherDocked") { bool b; if (bool.TryParse(val, out b)) cfg.WeatherDocked = b; }
+                    else if (key == "WeatherBorderless") { bool b; if (bool.TryParse(val, out b)) cfg.WeatherBorderless = b; }
+                    else if (key == "WeatherCity") { cfg.WeatherCity = val; }
+                    else if (key == "WeatherLeft") { double d; if (double.TryParse(val, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out d)) cfg.WeatherLeft = d; }
+                    else if (key == "WeatherTop") { double d; if (double.TryParse(val, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out d)) cfg.WeatherTop = d; }
+                    else if (key == "WeatherWidth") { double d; if (double.TryParse(val, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out d)) cfg.WeatherWidth = d; }
+                    else if (key == "WeatherHeight") { double d; if (double.TryParse(val, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out d)) cfg.WeatherHeight = d; }
+                    else if (key == "ShowPomodoroWidget") { bool b; if (bool.TryParse(val, out b)) cfg.ShowPomodoroWidget = b; }
+                    else if (key == "PomodoroDocked") { bool b; if (bool.TryParse(val, out b)) cfg.PomodoroDocked = b; }
+                    else if (key == "PomodoroBorderless") { bool b; if (bool.TryParse(val, out b)) cfg.PomodoroBorderless = b; }
+                    else if (key == "PomodoroFocusMin") { int v; if (int.TryParse(val, out v)) cfg.PomodoroFocusMin = Clamp(v, 1, 120); }
+                    else if (key == "PomodoroShortBreakMin") { int v; if (int.TryParse(val, out v)) cfg.PomodoroShortBreakMin = Clamp(v, 1, 60); }
+                    else if (key == "PomodoroLongBreakMin") { int v; if (int.TryParse(val, out v)) cfg.PomodoroLongBreakMin = Clamp(v, 1, 90); }
+                    else if (key == "PomodoroLeft") { double d; if (double.TryParse(val, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out d)) cfg.PomodoroLeft = d; }
+                    else if (key == "PomodoroTop") { double d; if (double.TryParse(val, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out d)) cfg.PomodoroTop = d; }
+                    else if (key == "PomodoroWidth") { double d; if (double.TryParse(val, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out d)) cfg.PomodoroWidth = d; }
+                    else if (key == "PomodoroHeight") { double d; if (double.TryParse(val, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out d)) cfg.PomodoroHeight = d; }
+                    else if (key == "EnableDesktopZones") { bool b; if (bool.TryParse(val, out b)) cfg.EnableDesktopZones = b; }
                     else if (key == "HideNativeTaskbar") { bool b; if (bool.TryParse(val, out b)) cfg.HideNativeTaskbar = b; }
                     else if (key == "UseCustomStartMenu") { bool b; if (bool.TryParse(val, out b)) cfg.UseCustomStartMenu = b; }
+                    else if (key == "UseGlassAltTab") { bool b; if (bool.TryParse(val, out b)) cfg.UseGlassAltTab = b; }
                     else if (key == "DefaultsV2Applied") { bool b; if (bool.TryParse(val, out b)) cfg.DefaultsV2Applied = b; }
+                    else if (key == "DefaultsV3Applied") { bool b; if (bool.TryParse(val, out b)) cfg.DefaultsV3Applied = b; }
+                    else if (key == "DefaultsV4Applied") { bool b; if (bool.TryParse(val, out b)) cfg.DefaultsV4Applied = b; }
+                    else if (key == "DefaultsV5Applied") { bool b; if (bool.TryParse(val, out b)) cfg.DefaultsV5Applied = b; }
                     else if (key == "ShowClock") { bool b; if (bool.TryParse(val, out b)) cfg.ShowClock = b; }
                     else if (key == "ShowImeIndicator") { bool b; if (bool.TryParse(val, out b)) cfg.ShowImeIndicator = b; }
                     else if (key == "ShowSystemControls") { bool b; if (bool.TryParse(val, out b)) cfg.ShowSystemControls = b; }
@@ -2244,6 +3221,12 @@ namespace FrostBar
                 if (double.IsNaN(cfg.CustomTop) || double.IsInfinity(cfg.CustomTop)) cfg.CustomTop = -1;
                 if (double.IsNaN(cfg.OrbLeft) || double.IsInfinity(cfg.OrbLeft)) cfg.OrbLeft = -1;
                 if (double.IsNaN(cfg.OrbTop) || double.IsInfinity(cfg.OrbTop)) cfg.OrbTop = -1;
+                if (double.IsNaN(cfg.MusicVizLeft) || double.IsInfinity(cfg.MusicVizLeft)) cfg.MusicVizLeft = -1;
+                if (double.IsNaN(cfg.MusicVizTop) || double.IsInfinity(cfg.MusicVizTop)) cfg.MusicVizTop = -1;
+                if (double.IsNaN(cfg.WeatherLeft) || double.IsInfinity(cfg.WeatherLeft)) cfg.WeatherLeft = -1;
+                if (double.IsNaN(cfg.WeatherTop) || double.IsInfinity(cfg.WeatherTop)) cfg.WeatherTop = -1;
+                if (double.IsNaN(cfg.PomodoroLeft) || double.IsInfinity(cfg.PomodoroLeft)) cfg.PomodoroLeft = -1;
+                if (double.IsNaN(cfg.PomodoroTop) || double.IsInfinity(cfg.PomodoroTop)) cfg.PomodoroTop = -1;
 
                 // CatPack is a folder name under Pets\, never a path.
                 cfg.CatPack = string.IsNullOrEmpty(cfg.CatPack)
@@ -2252,11 +3235,36 @@ namespace FrostBar
                 if (string.IsNullOrEmpty(cfg.CatPack) || cfg.CatPack == "." || cfg.CatPack == "..")
                     cfg.CatPack = "Cat3D";
 
-                if (!cfg.DefaultsV2Applied)
+                if (!cfg.DefaultsV2Applied || !cfg.DefaultsV3Applied || !cfg.DefaultsV4Applied || !cfg.DefaultsV5Applied)
                 {
-                    cfg.HideNativeTaskbar = true;
-                    cfg.UseCustomStartMenu = true;
-                    cfg.DefaultsV2Applied = true;
+                    if (!cfg.DefaultsV2Applied)
+                    {
+                        cfg.HideNativeTaskbar = true;
+                        cfg.UseCustomStartMenu = true;
+                        cfg.DefaultsV2Applied = true;
+                    }
+                    if (!cfg.DefaultsV3Applied)
+                    {
+                        cfg.AutoHide = AutoHideMode.Smart;
+                        cfg.ShowCatPet = false;
+                        cfg.DefaultsV3Applied = true;
+                    }
+                    if (!cfg.DefaultsV4Applied)
+                    {
+                        cfg.MusicVizBorderless = true;
+                        cfg.MusicVizLeft = -1;
+                        cfg.MusicVizTop = -1;
+                        cfg.ShowWeatherWidget = true;
+                        cfg.ShowPomodoroWidget = true;
+                        cfg.DefaultsV4Applied = true;
+                    }
+                    if (!cfg.DefaultsV5Applied)
+                    {
+                        cfg.WeatherDocked = true;
+                        cfg.PomodoroDocked = true;
+                        cfg.EnableDesktopZones = true;
+                        cfg.DefaultsV5Applied = true;
+                    }
                     cfg.Save();
                 }
             }
@@ -2297,9 +3305,37 @@ namespace FrostBar
                 lines.Add("AutoHide=" + AutoHide.ToString());
                 lines.Add("HideInFullscreen=" + HideInFullscreen.ToString());
                 lines.Add("HoverEffect=" + HoverEffect.ToString());
+                lines.Add("DynamicIsland=" + DynamicIsland.ToString());
+                lines.Add("ShowMusicVisualizer=" + ShowMusicVisualizer.ToString());
+                lines.Add("MusicVizBorderless=" + MusicVizBorderless.ToString());
+                lines.Add("MusicVizLeft=" + MusicVizLeft.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                lines.Add("MusicVizTop=" + MusicVizTop.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                lines.Add("ShowWeatherWidget=" + ShowWeatherWidget.ToString());
+                lines.Add("WeatherDocked=" + WeatherDocked.ToString());
+                lines.Add("WeatherBorderless=" + WeatherBorderless.ToString());
+                lines.Add("WeatherCity=" + (WeatherCity ?? ""));
+                lines.Add("WeatherLeft=" + WeatherLeft.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                lines.Add("WeatherTop=" + WeatherTop.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                lines.Add("WeatherWidth=" + WeatherWidth.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                lines.Add("WeatherHeight=" + WeatherHeight.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                lines.Add("ShowPomodoroWidget=" + ShowPomodoroWidget.ToString());
+                lines.Add("PomodoroDocked=" + PomodoroDocked.ToString());
+                lines.Add("PomodoroBorderless=" + PomodoroBorderless.ToString());
+                lines.Add("PomodoroFocusMin=" + PomodoroFocusMin.ToString());
+                lines.Add("PomodoroShortBreakMin=" + PomodoroShortBreakMin.ToString());
+                lines.Add("PomodoroLongBreakMin=" + PomodoroLongBreakMin.ToString());
+                lines.Add("PomodoroLeft=" + PomodoroLeft.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                lines.Add("PomodoroTop=" + PomodoroTop.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                lines.Add("PomodoroWidth=" + PomodoroWidth.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                lines.Add("PomodoroHeight=" + PomodoroHeight.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                lines.Add("EnableDesktopZones=" + EnableDesktopZones.ToString());
                 lines.Add("HideNativeTaskbar=" + HideNativeTaskbar.ToString());
                 lines.Add("UseCustomStartMenu=" + UseCustomStartMenu.ToString());
+                lines.Add("UseGlassAltTab=" + UseGlassAltTab.ToString());
                 lines.Add("DefaultsV2Applied=" + DefaultsV2Applied.ToString());
+                lines.Add("DefaultsV3Applied=" + DefaultsV3Applied.ToString());
+                lines.Add("DefaultsV4Applied=" + DefaultsV4Applied.ToString());
+                lines.Add("DefaultsV5Applied=" + DefaultsV5Applied.ToString());
                 lines.Add("ShowClock=" + ShowClock.ToString());
                 lines.Add("ShowImeIndicator=" + ShowImeIndicator.ToString());
                 lines.Add("ShowSystemControls=" + ShowSystemControls.ToString());
@@ -2358,9 +3394,10 @@ namespace FrostBar
                     string[] lnks = Directory.GetFiles(pinnedDir, "*.lnk");
                     foreach (string lnk in lnks)
                     {
-                        string target = ShortcutHelper.ResolveShortcut(lnk);
+                        string target = ShortcutHelper.ResolvePinPath(lnk);
                         if (!string.IsNullOrEmpty(target) && File.Exists(target) &&
-                            target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                            (target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
+                             target.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)))
                         {
                             if (!ContainsPath(PinnedPaths, target))
                                 PinnedPaths.Add(target);
@@ -2573,9 +3610,49 @@ namespace FrostBar
             return null;
         }
 
+        private static readonly Dictionary<string, BitmapSource> _reflCache = new Dictionary<string, BitmapSource>(StringComparer.OrdinalIgnoreCase);
+
+        public static BitmapSource GetReflection(string cacheKey, ImageSource source)
+        {
+            if (source == null || string.IsNullOrEmpty(cacheKey)) return null;
+            BitmapSource cached;
+            if (_reflCache.TryGetValue(cacheKey, out cached)) return cached;
+
+            try
+            {
+                // Full glossy glass-floor reflection (matches reference image proportion: crisp top -> silky fade)
+                const int rw = 48;
+                const int rh = 34;
+                DrawingVisual dv = new DrawingVisual();
+                using (DrawingContext dc = dv.RenderOpen())
+                {
+                    RenderOptions.SetBitmapScalingMode(dv, BitmapScalingMode.HighQuality);
+                    LinearGradientBrush fade = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0, 1) };
+                    fade.GradientStops.Add(new GradientStop(Color.FromArgb(148, 255, 255, 255), 0.0));
+                    fade.GradientStops.Add(new GradientStop(Color.FromArgb(88, 255, 255, 255), 0.34));
+                    fade.GradientStops.Add(new GradientStop(Color.FromArgb(26, 255, 255, 255), 0.72));
+                    fade.GradientStops.Add(new GradientStop(Color.FromArgb(0, 255, 255, 255), 1.0));
+                    fade.Freeze();
+                    dc.PushOpacityMask(fade);
+                    // Draw vertically flipped icon cleanly onto the 48x34 mirror reflection strip
+                    dc.PushTransform(new ScaleTransform(1.0, -1.0, rw * 0.5, rh * 0.5));
+                    dc.DrawImage(source, new Rect(0, -(rw - rh), rw, rw));
+                    dc.Pop();
+                    dc.Pop();
+                }
+                RenderTargetBitmap rtb = new RenderTargetBitmap(rw, rh, 96, 96, PixelFormats.Pbgra32);
+                rtb.Render(dv);
+                rtb.Freeze();
+                _reflCache[cacheKey] = rtb;
+                return rtb;
+            }
+            catch { return null; }
+        }
+
         public static void TrimIfLarge()
         {
-            if (_cache.Count > 56) _cache.Clear();
+            if (_cache.Count > 120) _cache.Clear();
+            if (_reflCache.Count > 80) _reflCache.Clear();
         }
 
         private static BitmapSource HIconToImageSource(IntPtr hIcon, bool destroyAfter)

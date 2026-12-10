@@ -1239,6 +1239,7 @@ namespace FrostBar
             e.Handled = true;
             ContextMenu menu = ModernUi.CreateFrostedContextMenu();
             ModernUi.AddMenuItem(menu, "⤢ 还原完整状态栏", delegate { if (_onRestoreBar != null) _onRestoreBar(); });
+            ModernUi.AddMenuItem(menu, "📊 任务管理器", delegate { Native.OpenUri("taskmgr.exe"); });
             ModernUi.AddMenuItem(menu, "🖥 一键显示桌面 (Win+D)", delegate { Native.SendWinCombo(Native.VK_D); });
             ModernUi.AddMenuItem(menu, "💻 打开此电脑", delegate { Native.OpenThisPc(); });
             ModernUi.AddMenuItem(menu, "🗑 打开回收站", delegate { Native.OpenRecycleBin(); });

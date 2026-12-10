@@ -53,6 +53,36 @@ namespace FrostBar
         private System.Windows.Threading.DispatcherTimer _saveSizeTimer;
         private Stopwatch _animClock = new Stopwatch();
 
+        private class DrawerTileVisual
+        {
+            public string FullPath;
+            public Border Root;
+            public ScaleTransform Scale;
+            public TranslateTransform Translate;
+        }
+
+        private static readonly DropShadowEffect DragTileShadow = CreateDragTileShadow();
+        private static DropShadowEffect CreateDragTileShadow()
+        {
+            DropShadowEffect fx = new DropShadowEffect { BlurRadius = 16, ShadowDepth = 4, Opacity = 0.42, Color = Colors.Black };
+            fx.Freeze();
+            return fx;
+        }
+
+        private static readonly Dictionary<string, List<string>> _sessionOrderByFolder = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+
+        public static void TrimSessionCache()
+        {
+            if (_sessionOrderByFolder.Count > 12) _sessionOrderByFolder.Clear();
+        }
+        private readonly List<DrawerTileVisual> _drawerTileVisuals = new List<DrawerTileVisual>();
+        private DrawerTileVisual _draggingDrawerTile;
+        private System.Windows.Threading.DispatcherTimer _drawerEscTimer;
+        private Action _drawerDragCancel;
+        private Action<MouseEventArgs> _activeDrawerMove;
+        private Action<MouseButtonEventArgs> _activeDrawerUp;
+        private Action _activeDrawerLost;
+
         private string _activeFolderKey = "Desktop";
         private string _currentBrowsePath = null; // null = root tab folder; non-null = drilled-in subfolder!
         private readonly Stack<string> _navHistory = new Stack<string>();
@@ -393,7 +423,11 @@ namespace FrostBar
                 VerticalAlignment = VerticalAlignment.Center,
                 Cursor = Cursors.Hand
             };
-            dismissBanner.MouseLeftButtonUp += delegate { _statusBanner.Visibility = Visibility.Collapsed; };
+            dismissBanner.MouseLeftButtonUp += delegate
+            {
+                _statusBanner.Visibility = Visibility.Collapsed;
+                ApplyDrawerSize(true);
+            };
             bannerGrid.Children.Add(dismissBanner);
             _statusBanner.Child = bannerGrid;
             root.Children.Add(_statusBanner);
@@ -410,8 +444,12 @@ namespace FrostBar
             _itemsGrid = new WrapPanel
             {
                 Orientation = Orientation.Horizontal,
-                HorizontalAlignment = HorizontalAlignment.Left
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Background = Brushes.Transparent
             };
+            _itemsGrid.MouseMove += delegate (object s, MouseEventArgs e) { if (_activeDrawerMove != null) _activeDrawerMove(e); };
+            _itemsGrid.MouseLeftButtonUp += delegate (object s, MouseButtonEventArgs e) { if (_activeDrawerUp != null) _activeDrawerUp(e); };
+            _itemsGrid.LostMouseCapture += delegate { if (_activeDrawerLost != null) _activeDrawerLost(); };
             _scroll.Content = _itemsGrid;
             root.Children.Add(_scroll);
         }
@@ -585,11 +623,30 @@ namespace FrostBar
             _allFolderPaths.AddRange(dirs);
             _allFolderPaths.AddRange(files);
 
+            // Apply remembered session custom order for this folder if present
+            string folderKey = GetActiveFolderPath() ?? _activeFolderKey;
+            List<string> savedOrder;
+            if (!string.IsNullOrEmpty(folderKey) && _sessionOrderByFolder.TryGetValue(folderKey, out savedOrder) && savedOrder.Count > 0)
+            {
+                Dictionary<string, int> rank = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                for (int i = 0; i < savedOrder.Count; i++) if (!rank.ContainsKey(savedOrder[i])) rank[savedOrder[i]] = i;
+                _allFolderPaths.Sort(delegate (string a, string b)
+                {
+                    int ra = rank.ContainsKey(a) ? rank[a] : int.MaxValue;
+                    int rb = rank.ContainsKey(b) ? rank[b] : int.MaxValue;
+                    if (ra != rb) return ra.CompareTo(rb);
+                    return 0;
+                });
+            }
+
             RenderFilteredTiles();
         }
 
         private void RenderFilteredTiles()
         {
+            StopDrawerEscWatcher();
+            _draggingDrawerTile = null;
+            _drawerTileVisuals.Clear();
             _itemsGrid.Children.Clear();
             bool light = _cfg.IsLightTheme;
             string q = (_searchBox.Text ?? "").Trim();
@@ -745,6 +802,73 @@ namespace FrostBar
             return tile;
         }
 
+        private void StartDrawerEscWatcher(Action onEsc)
+        {
+            StopDrawerEscWatcher();
+            _drawerDragCancel = onEsc;
+            _drawerEscTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(60) };
+            _drawerEscTimer.Tick += delegate
+            {
+                if ((Native.GetAsyncKeyState(Native.VK_ESCAPE) & 0x8000) != 0)
+                {
+                    Action cancel = _drawerDragCancel;
+                    StopDrawerEscWatcher();
+                    if (cancel != null) cancel();
+                }
+            };
+            _drawerEscTimer.Start();
+        }
+
+        private void StopDrawerEscWatcher()
+        {
+            if (_drawerEscTimer != null)
+            {
+                _drawerEscTimer.Stop();
+                _drawerEscTimer = null;
+            }
+            _drawerDragCancel = null;
+        }
+
+        private Point DrawerTileLayoutPos(DrawerTileVisual tv)
+        {
+            try
+            {
+                Point p = tv.Root.TranslatePoint(new Point(0, 0), _itemsGrid);
+                return new Point(p.X - tv.Translate.X, p.Y - tv.Translate.Y);
+            }
+            catch { return new Point(0, 0); }
+        }
+
+        private void FlipDrawerTile(DrawerTileVisual tv, double dx, double dy)
+        {
+            if (tv == null || (Math.Abs(dx) < 0.5 && Math.Abs(dy) < 0.5)) return;
+            double curX = tv.Translate.X;
+            double curY = tv.Translate.Y;
+            tv.Translate.BeginAnimation(TranslateTransform.XProperty, null);
+            tv.Translate.BeginAnimation(TranslateTransform.YProperty, null);
+            tv.Translate.X = curX + dx;
+            tv.Translate.Y = curY + dy;
+            TimeSpan dur = TimeSpan.FromMilliseconds(180);
+            CubicEase ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            tv.Translate.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(0.0, dur) { EasingFunction = ease });
+            tv.Translate.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(0.0, dur) { EasingFunction = ease });
+        }
+
+        private void SaveDrawerSessionOrder()
+        {
+            List<string> ordered = new List<string>();
+            for (int i = 0; i < _drawerTileVisuals.Count; i++)
+                ordered.Add(_drawerTileVisuals[i].FullPath);
+            // Keep any remaining items beyond displayed limit
+            HashSet<string> seen = new HashSet<string>(ordered, StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < _allFolderPaths.Count; i++)
+                if (seen.Add(_allFolderPaths[i])) ordered.Add(_allFolderPaths[i]);
+            _allFolderPaths = ordered;
+            string folderKey = GetActiveFolderPath() ?? _activeFolderKey;
+            if (!string.IsNullOrEmpty(folderKey))
+                _sessionOrderByFolder[folderKey] = new List<string>(ordered);
+        }
+
         private UIElement BuildTile(string fullPath, int iconSz, double tileW, double tileH, Brush hoverBg, Brush hoverBorder, Brush txtBrush)
         {
             bool isDir = Directory.Exists(fullPath);
@@ -753,6 +877,12 @@ namespace FrostBar
                 : (fullPath.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)
                     ? Path.GetFileNameWithoutExtension(fullPath)
                     : Path.GetFileName(fullPath));
+
+            ScaleTransform tileScale = new ScaleTransform(1.0, 1.0);
+            TranslateTransform tileShift = new TranslateTransform(0.0, 0.0);
+            TransformGroup tileTg = new TransformGroup();
+            tileTg.Children.Add(tileScale);
+            tileTg.Children.Add(tileShift);
 
             Border tile = new Border
             {
@@ -764,7 +894,9 @@ namespace FrostBar
                 Background = Brushes.Transparent,
                 BorderBrush = Brushes.Transparent,
                 BorderThickness = new Thickness(1),
-                Cursor = Cursors.Hand
+                Cursor = Cursors.Hand,
+                RenderTransformOrigin = new Point(0.5, 0.5),
+                RenderTransform = tileTg
             };
 
             StackPanel sp = new StackPanel
@@ -805,8 +937,115 @@ namespace FrostBar
             sp.Children.Add(lbl);
             tile.Child = sp;
 
+            DrawerTileVisual dtv = new DrawerTileVisual { FullPath = fullPath, Root = tile, Scale = tileScale, Translate = tileShift };
+            _drawerTileVisuals.Add(dtv);
+
+            bool pressed = false;
+            bool dragging = false;
+            Point pressGridPt = new Point();
+            Point dragBaseLayout = new Point();
+            Point dragOffsetInTile = new Point();
+            List<DrawerTileVisual> origOrder = null;
+            System.Windows.Threading.DispatcherTimer holdTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+
+            Action resetDragVisualImmediate = delegate
+            {
+                dragging = false;
+                pressed = false;
+                StopDrawerEscWatcher();
+                tileShift.BeginAnimation(TranslateTransform.XProperty, null);
+                tileShift.BeginAnimation(TranslateTransform.YProperty, null);
+                tileScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+                tileScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+                tileShift.X = 0; tileShift.Y = 0;
+                tileScale.ScaleX = 1.0; tileScale.ScaleY = 1.0;
+                tile.Effect = null;
+                Panel.SetZIndex(tile, 0);
+                tile.Background = Brushes.Transparent;
+                tile.BorderBrush = Brushes.Transparent;
+                if (_draggingDrawerTile == dtv) _draggingDrawerTile = null;
+            };
+
+            Action beginDrag = delegate
+            {
+                if (dragging || !pressed || _draggingDrawerTile != null) return;
+                dragging = true;
+                _draggingDrawerTile = dtv;
+                holdTimer.Stop();
+                origOrder = new List<DrawerTileVisual>(_drawerTileVisuals);
+                dragBaseLayout = DrawerTileLayoutPos(dtv);
+                dragOffsetInTile = new Point(pressGridPt.X - dragBaseLayout.X, pressGridPt.Y - dragBaseLayout.Y);
+                Panel.SetZIndex(tile, 200);
+                tile.Effect = DragTileShadow;
+                tile.Background = hoverBg;
+                tile.BorderBrush = hoverBorder;
+                TimeSpan liftDur = TimeSpan.FromMilliseconds(120);
+                CubicEase easeOut = new CubicEase { EasingMode = EasingMode.EaseOut };
+                tileScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(1.08, liftDur) { EasingFunction = easeOut });
+                tileScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(1.08, liftDur) { EasingFunction = easeOut });
+
+                StartDrawerEscWatcher(delegate
+                {
+                    if (!dragging) return;
+                    dragging = false;
+                    pressed = false;
+                    _activeDrawerMove = null; _activeDrawerUp = null; _activeDrawerLost = null;
+                    _itemsGrid.ReleaseMouseCapture();
+                    if (origOrder != null)
+                    {
+                        Dictionary<DrawerTileVisual, Point> oldPos = new Dictionary<DrawerTileVisual, Point>();
+                        for (int i = 0; i < _drawerTileVisuals.Count; i++) oldPos[_drawerTileVisuals[i]] = DrawerTileLayoutPos(_drawerTileVisuals[i]);
+                        Point curVisual = new Point(dragBaseLayout.X + tileShift.X, dragBaseLayout.Y + tileShift.Y);
+                        int virtualOffset = _itemsGrid.Children.Count - _drawerTileVisuals.Count;
+                        for (int i = 0; i < _drawerTileVisuals.Count; i++) _itemsGrid.Children.Remove(_drawerTileVisuals[i].Root);
+                        _drawerTileVisuals.Clear();
+                        _drawerTileVisuals.AddRange(origOrder);
+                        for (int i = 0; i < _drawerTileVisuals.Count; i++) _itemsGrid.Children.Insert(virtualOffset + i, _drawerTileVisuals[i].Root);
+                        _itemsGrid.UpdateLayout();
+                        for (int i = 0; i < _drawerTileVisuals.Count; i++)
+                        {
+                            DrawerTileVisual other = _drawerTileVisuals[i];
+                            Point np = DrawerTileLayoutPos(other);
+                            if (other == dtv)
+                            {
+                                tileShift.BeginAnimation(TranslateTransform.XProperty, null);
+                                tileShift.BeginAnimation(TranslateTransform.YProperty, null);
+                                tileShift.X = curVisual.X - np.X;
+                                tileShift.Y = curVisual.Y - np.Y;
+                            }
+                            else if (oldPos.ContainsKey(other))
+                            {
+                                FlipDrawerTile(other, oldPos[other].X - np.X, oldPos[other].Y - np.Y);
+                            }
+                        }
+                    }
+                    TimeSpan dropDur = TimeSpan.FromMilliseconds(175);
+                    CubicEase ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+                    DoubleAnimation settle = new DoubleAnimation(0.0, dropDur) { EasingFunction = ease };
+                    settle.Completed += delegate
+                    {
+                        tile.Effect = null;
+                        Panel.SetZIndex(tile, 0);
+                        tile.Background = Brushes.Transparent;
+                        tile.BorderBrush = Brushes.Transparent;
+                        if (_draggingDrawerTile == dtv) _draggingDrawerTile = null;
+                    };
+                    tileShift.BeginAnimation(TranslateTransform.XProperty, settle);
+                    tileShift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(0.0, dropDur) { EasingFunction = ease });
+                    tileScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(1.0, dropDur) { EasingFunction = ease });
+                    tileScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(1.0, dropDur) { EasingFunction = ease });
+                });
+            };
+
+            holdTimer.Tick += delegate
+            {
+                holdTimer.Stop();
+                if (pressed && !dragging) beginDrag();
+            };
+
             tile.MouseEnter += delegate
             {
+                if (_draggingDrawerTile != null) return;
                 tile.Background = hoverBg;
                 tile.BorderBrush = hoverBorder;
                 DoubleAnimation sAnim = new DoubleAnimation(1.12, TimeSpan.FromMilliseconds(120)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
@@ -817,6 +1056,7 @@ namespace FrostBar
             };
             tile.MouseLeave += delegate
             {
+                if (dragging) return;
                 tile.Background = Brushes.Transparent;
                 tile.BorderBrush = Brushes.Transparent;
                 DoubleAnimation sAnim = new DoubleAnimation(1.0, TimeSpan.FromMilliseconds(140)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
@@ -826,20 +1066,167 @@ namespace FrostBar
                 iconLift.BeginAnimation(TranslateTransform.YProperty, yAnim);
             };
 
-            tile.MouseLeftButtonUp += delegate (object s, MouseButtonEventArgs e)
+            Action<MouseEventArgs> onMove = delegate (MouseEventArgs e)
             {
+                if (!pressed) return;
+                Point cur = e.GetPosition(_itemsGrid);
+                if (!dragging)
+                {
+                    if ((cur - pressGridPt).Length >= 6.0) beginDrag();
+                    else return;
+                }
+                if (!dragging) return;
+
+                // Dragging outside the drawer window seamlessly switches to Windows native file DragDrop!
+                Point winPt = e.GetPosition(this);
+                if (winPt.X < -10 || winPt.Y < -10 || winPt.X > ActualWidth + 10 || winPt.Y > ActualHeight + 10)
+                {
+                    _activeDrawerMove = null; _activeDrawerUp = null; _activeDrawerLost = null;
+                    _itemsGrid.ReleaseMouseCapture();
+                    resetDragVisualImmediate();
+                    _suppressDeactivate = true;
+                    try
+                    {
+                        DataObject data = new DataObject(DataFormats.FileDrop, new string[] { fullPath });
+                        DragDropEffects dropRes = DragDrop.DoDragDrop(tile, data, DragDropEffects.Move | DragDropEffects.Copy | DragDropEffects.Link);
+                        if (dropRes == DragDropEffects.None && Native.IsElevatedOverDesktop() && Native.InProcessDropRouter != null)
+                        {
+                            Native.POINT ptDrop;
+                            Native.GetCursorPos(out ptDrop);
+                            double sx, sy;
+                            Native.GetDpiScale(this, out sx, out sy);
+                            Native.InProcessDropRouter(new Point(ptDrop.X / sx, ptDrop.Y / sy), new string[] { fullPath }, null);
+                        }
+                    }
+                    catch { }
+                    finally { _suppressDeactivate = false; }
+                    if (!File.Exists(fullPath) && !Directory.Exists(fullPath))
+                    {
+                        ScanActiveFolder();
+                        RenderFilteredTiles();
+                    }
+                    return;
+                }
+
+                double visLeft = cur.X - dragOffsetInTile.X;
+                double visTop = cur.Y - dragOffsetInTile.Y;
+                tileShift.BeginAnimation(TranslateTransform.XProperty, null);
+                tileShift.BeginAnimation(TranslateTransform.YProperty, null);
+                tileShift.X = visLeft - dragBaseLayout.X;
+                tileShift.Y = visTop - dragBaseLayout.Y;
+
+                // Reorder only when not filtering by search
+                if (!string.IsNullOrEmpty((_searchBox.Text ?? "").Trim())) return;
+
+                double centerX = visLeft + tile.ActualWidth * 0.5;
+                double centerY = visTop + tile.ActualHeight * 0.5;
+                int curIdx = _drawerTileVisuals.IndexOf(dtv);
+                int targetIdx = curIdx;
+                for (int i = 0; i < _drawerTileVisuals.Count; i++)
+                {
+                    if (i == curIdx) continue;
+                    Point op = DrawerTileLayoutPos(_drawerTileVisuals[i]);
+                    if (centerX >= op.X && centerX <= op.X + _drawerTileVisuals[i].Root.ActualWidth &&
+                        centerY >= op.Y && centerY <= op.Y + _drawerTileVisuals[i].Root.ActualHeight)
+                    {
+                        targetIdx = i;
+                        break;
+                    }
+                }
+                if (targetIdx != curIdx && curIdx >= 0)
+                {
+                    Dictionary<DrawerTileVisual, Point> oldPos = new Dictionary<DrawerTileVisual, Point>();
+                    for (int i = 0; i < _drawerTileVisuals.Count; i++) oldPos[_drawerTileVisuals[i]] = DrawerTileLayoutPos(_drawerTileVisuals[i]);
+
+                    int virtualOffset = _itemsGrid.Children.Count - _drawerTileVisuals.Count;
+                    _drawerTileVisuals.RemoveAt(curIdx);
+                    _drawerTileVisuals.Insert(targetIdx, dtv);
+                    _itemsGrid.Children.Remove(tile);
+                    _itemsGrid.Children.Insert(virtualOffset + targetIdx, tile);
+                    _itemsGrid.UpdateLayout();
+
+                    dragBaseLayout = DrawerTileLayoutPos(dtv);
+                    tileShift.X = visLeft - dragBaseLayout.X;
+                    tileShift.Y = visTop - dragBaseLayout.Y;
+
+                    for (int i = 0; i < _drawerTileVisuals.Count; i++)
+                    {
+                        DrawerTileVisual other = _drawerTileVisuals[i];
+                        if (other == dtv) continue;
+                        Point np = DrawerTileLayoutPos(other);
+                        if (oldPos.ContainsKey(other))
+                            FlipDrawerTile(other, oldPos[other].X - np.X, oldPos[other].Y - np.Y);
+                    }
+                }
+            };
+
+            Action<MouseButtonEventArgs> onUp = delegate (MouseButtonEventArgs e)
+            {
+                holdTimer.Stop();
+                _activeDrawerMove = null; _activeDrawerUp = null; _activeDrawerLost = null;
+                if (!pressed) return;
+                pressed = false;
+                _itemsGrid.ReleaseMouseCapture();
                 e.Handled = true;
-                if (isDir)
+
+                if (!dragging)
                 {
-                    // Folders open seamlessly right inside this frosted drawer!
-                    NavigateIntoFolder(fullPath);
+                    if (isDir)
+                    {
+                        // Folders open seamlessly right inside this frosted drawer!
+                        NavigateIntoFolder(fullPath);
+                    }
+                    else
+                    {
+                        // Only launching apps/files closes the desktop drawer
+                        Native.OpenUri(fullPath);
+                        CloseWithGenieSuction();
+                    }
+                    return;
                 }
-                else
+
+                dragging = false;
+                StopDrawerEscWatcher();
+                if (string.IsNullOrEmpty((_searchBox.Text ?? "").Trim()))
+                    SaveDrawerSessionOrder();
+
+                TimeSpan dropDur = TimeSpan.FromMilliseconds(165);
+                CubicEase ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+                DoubleAnimation settle = new DoubleAnimation(0.0, dropDur) { EasingFunction = ease };
+                settle.Completed += delegate
                 {
-                    // Only launching apps/files closes the desktop drawer
-                    Native.OpenUri(fullPath);
-                    CloseWithGenieSuction();
-                }
+                    tile.Effect = null;
+                    Panel.SetZIndex(tile, 0);
+                    tile.Background = tile.IsMouseOver ? hoverBg : Brushes.Transparent;
+                    tile.BorderBrush = tile.IsMouseOver ? hoverBorder : Brushes.Transparent;
+                    if (_draggingDrawerTile == dtv) _draggingDrawerTile = null;
+                };
+                tileShift.BeginAnimation(TranslateTransform.XProperty, settle);
+                tileShift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(0.0, dropDur) { EasingFunction = ease });
+                tileScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(1.0, dropDur) { EasingFunction = ease });
+                tileScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(1.0, dropDur) { EasingFunction = ease });
+            };
+
+            Action onLost = delegate
+            {
+                holdTimer.Stop();
+                _activeDrawerMove = null; _activeDrawerUp = null; _activeDrawerLost = null;
+                if (dragging) resetDragVisualImmediate();
+                else pressed = false;
+            };
+
+            tile.MouseLeftButtonDown += delegate (object s, MouseButtonEventArgs e)
+            {
+                if (_draggingDrawerTile != null) return;
+                pressed = true;
+                dragging = false;
+                pressGridPt = e.GetPosition(_itemsGrid);
+                _activeDrawerMove = onMove;
+                _activeDrawerUp = onUp;
+                _activeDrawerLost = onLost;
+                _itemsGrid.CaptureMouse();
+                holdTimer.Start();
+                e.Handled = true;
             };
 
             tile.MouseRightButtonUp += delegate (object s, MouseButtonEventArgs e)
@@ -871,19 +1258,36 @@ namespace FrostBar
                 CloseWithGenieSuction();
             });
 
-            string resolved = ShortcutHelper.ResolveShortcut(fullPath);
-            if (!string.IsNullOrEmpty(resolved) && File.Exists(resolved) &&
-                resolved.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            string pinTarget = ShortcutHelper.ResolvePinPath(fullPath);
+            if (!string.IsNullOrEmpty(pinTarget) && File.Exists(pinTarget) &&
+                (pinTarget.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
+                 pinTarget.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)))
             {
                 menu.Items.Add(ModernUi.MakeMenuSeparator());
-                ModernUi.AddMenuItem(menu, "固定到 FrostBar 任务栏", delegate
+                bool alreadyPinned = AppConfig.ContainsPath(_cfg.PinnedPaths, pinTarget);
+                string pinLabel = alreadyPinned ? "📌 已固定在 FrostBar 任务栏" : "📌 固定到 FrostBar 任务栏";
+                ModernUi.AddMenuItem(menu, pinLabel, delegate
                 {
-                    if (_onPinToBar != null) _onPinToBar(resolved);
-                    CloseWithGenieSuction();
+                    // Keep the desktop folder drawer open so user can keep pinning multiple apps!
+                    _suppressDeactivate = true;
+                    if (_onPinToBar != null) _onPinToBar(pinTarget);
+                    string shortName = Path.GetFileNameWithoutExtension(fullPath);
+                    ShowStatusBanner(alreadyPinned
+                        ? ("已在任务栏固定：" + shortName)
+                        : ("📌 已固定到任务栏：" + shortName + "（可继续固定其他软件）"));
+                    Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, new Action(delegate
+                    {
+                        try { if (IsVisible) Activate(); } catch { }
+                        _suppressDeactivate = false;
+                    }));
                 });
             }
 
-            menu.Closed += delegate { _suppressDeactivate = false; };
+            menu.Closed += delegate
+            {
+                // Defer clearing _suppressDeactivate slightly so click-triggered pin actions finish keeping focus
+                Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, new Action(delegate { _suppressDeactivate = false; }));
+            };
             menu.PlacementTarget = target;
             menu.IsOpen = true;
         }
@@ -894,6 +1298,7 @@ namespace FrostBar
         {
             _statusBannerText.Text = message;
             _statusBanner.Visibility = Visibility.Visible;
+            if (IsVisible) ApplyDrawerSize(true);
         }
 
         private void UpdateUndoVisibility()
@@ -922,8 +1327,18 @@ namespace FrostBar
             // Width is capped at the bar width.
             Width = Math.Min(ComputeDrawerWidth(), Math.Max(520.0, _baseDrawerWidth));
             double scrH = SystemParameters.PrimaryScreenHeight;
-            _scroll.MaxHeight = Math.Max(300.0, Math.Min(Math.Min(680.0, scrH * 0.72),
-                420.0 + (_cfg.StackIconSize - 54) * 3.2));
+            double bannerExtra = (_statusBanner != null && _statusBanner.Visibility == Visibility.Visible) ? 38.0 : 0.0;
+            double chromeOverhead = 112.0 + bannerExtra; // glass shadow/padding + top header row + status banner
+            double maxAllowedByDock = scrH * 0.72;
+            if (!_anchorIsSide)
+            {
+                if (_openDownward && _anchorBarBottomDip > 0)
+                    maxAllowedByDock = Math.Max(220.0, (scrH - _anchorBarBottomDip) - 16.0 - chromeOverhead);
+                else if (!_openDownward && _anchorBarTopDip > 0)
+                    maxAllowedByDock = Math.Max(220.0, _anchorBarTopDip - 16.0 - chromeOverhead);
+            }
+            double desiredScrollH = 420.0 + (_cfg.StackIconSize - 54) * 3.2 - bannerExtra;
+            _scroll.MaxHeight = Math.Max(200.0, Math.Min(Math.Min(660.0, maxAllowedByDock), desiredScrollH));
             _scroll.Height = double.NaN;
             if (!reanchor || !IsVisible) return;
             UpdateLayout();
@@ -1040,6 +1455,8 @@ namespace FrostBar
 
         public void CloseWithGenieSuction()
         {
+            StopDrawerEscWatcher();
+            _draggingDrawerTile = null;
             if (!IsVisible || (_animating && !_animOpening)) return;
             if (_onIconPulse != null) _onIconPulse();
             StartFluidAnimation(false, 0.23);

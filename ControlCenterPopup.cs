@@ -601,15 +601,18 @@ namespace FrostBar
             _glass.UpdateBackdropPosition(Left, Top);
             _glass.RenderTransformOrigin = origin;
 
-            TimeSpan dur = TimeSpan.FromMilliseconds(260);
+            TimeSpan dur = TimeSpan.FromMilliseconds(_cfg.DynamicIsland ? 290 : 260);
             ModernUi.ApplyAnimationCache(_glass);
-            CubicEase ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            IEasingFunction ease = _cfg.DynamicIsland
+                ? (IEasingFunction)new BackEase { Amplitude = 0.24, EasingMode = EasingMode.EaseOut }
+                : (IEasingFunction)new CubicEase { EasingMode = EasingMode.EaseOut };
+            CubicEase fadeEase = new CubicEase { EasingMode = EasingMode.EaseOut };
 
-            _scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.55, 1.0, dur) { EasingFunction = ease });
-            _scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.42, 1.0, dur) { EasingFunction = ease });
+            _scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(_cfg.DynamicIsland ? 0.62 : 0.55, 1.0, dur) { EasingFunction = ease });
+            _scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(_cfg.DynamicIsland ? 0.48 : 0.42, 1.0, dur) { EasingFunction = ease });
             _translate.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(dx, 0.0, dur) { EasingFunction = ease });
             _translate.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(dy, 0.0, dur) { EasingFunction = ease });
-            DoubleAnimation fadeIn = new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(170)) { EasingFunction = ease };
+            DoubleAnimation fadeIn = new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(175)) { EasingFunction = fadeEase };
             fadeIn.Completed += delegate { if (!_isClosingAnim) _glass.CacheMode = null; };
             _glass.BeginAnimation(UIElement.OpacityProperty, fadeIn);
 

@@ -40,6 +40,9 @@ namespace FrostBar
         private Action _onTriggerCancel;
         private Action _onNextPage;
         private Action _onWinKeyTap;
+        private Action<int> _onAltTabStep;
+        private Action _onAltTabCommit;
+        private Action _onAltTabCancel;
 
         private IntPtr _hookId = IntPtr.Zero;
         private Native.LowLevelKeyboardProc _proc;
@@ -48,8 +51,16 @@ namespace FrostBar
         private bool _leftCtrlDown = false;
         private bool _rightCtrlDown = false;
         private bool _ctrlDown { get { return _leftCtrlDown || _rightCtrlDown; } }
+        private bool _leftAltDown = false;
+        private bool _rightAltDown = false;
+        private bool _altDown { get { return _leftAltDown || _rightAltDown; } }
+        private bool _altTabActive = false;
+        private bool _altTabSticky = false;
         private bool _chordDirty = false;
         private bool _wheelTriggered = false;
+        private bool _openedByDoubleTap = false;
+        private bool _doubleTapPinnedOpen = false;
+        private DateTime _wheelOpenedUtc = DateTime.MinValue;
         private DateTime _ctrlDownTime = DateTime.MinValue;
         private DateTime _lastCleanCtrlTapTime = DateTime.MinValue;
         private bool _winDown = false;
@@ -58,7 +69,9 @@ namespace FrostBar
         private byte _winVk = Native.VK_LWIN;
         private DateTime _winSynthDownUtc = DateTime.MinValue;
         private DateTime _winDownUtc = DateTime.MinValue;
-        private DateTime _lastHookRefreshUtc = DateTime.MinValue;
+        private DateTime _lastHookRefreshUtc = DateTime.UtcNow;
+        private DateTime _lastHookEventUtc = DateTime.UtcNow;
+        private bool _hookSuspectedDropped = false;
         private bool _ctrlAdopted = false;
         private DateTime _lastResyncLogUtc = DateTime.MinValue;
 
@@ -72,7 +85,8 @@ namespace FrostBar
             FrostLog.Write(message);
         }
 
-        public GlobalCtrlMonitor(AppConfig cfg, Dispatcher dispatcher, Action onTriggerOpen, Action onTriggerRelease, Action onTriggerCancel, Action onNextPage, Action onWinKeyTap)
+        public GlobalCtrlMonitor(AppConfig cfg, Dispatcher dispatcher, Action onTriggerOpen, Action onTriggerRelease, Action onTriggerCancel, Action onNextPage, Action onWinKeyTap,
+            Action<int> onAltTabStep = null, Action onAltTabCommit = null, Action onAltTabCancel = null)
         {
             _cfg = cfg;
             _dispatcher = dispatcher;
@@ -81,6 +95,9 @@ namespace FrostBar
             _onTriggerCancel = onTriggerCancel;
             _onNextPage = onNextPage;
             _onWinKeyTap = onWinKeyTap;
+            _onAltTabStep = onAltTabStep;
+            _onAltTabCommit = onAltTabCommit;
+            _onAltTabCancel = onAltTabCancel;
 
             _holdTimer = new DispatcherTimer(DispatcherPriority.Normal, _dispatcher);
             _holdTimer.Interval = TimeSpan.FromMilliseconds(380);
@@ -123,7 +140,21 @@ namespace FrostBar
         {
             _chordDirty = true;
             _wheelTriggered = false;
+            _openedByDoubleTap = false;
             if (_holdTimer != null) _holdTimer.Stop();
+        }
+
+        public void NotifyWheelClosed()
+        {
+            _doubleTapPinnedOpen = false;
+            _wheelTriggered = false;
+            _openedByDoubleTap = false;
+        }
+
+        public void NotifyAltTabClosed()
+        {
+            _altTabActive = false;
+            _altTabSticky = false;
         }
 
         private static bool PhysDown(int vk)
@@ -147,36 +178,85 @@ namespace FrostBar
 
                 if (_ctrlDown && !lPhys && !rPhys)
                 {
-                    // Missed Ctrl key-up: clear the stuck press without
-                    // executing whatever the wheel was pointing at.
+                    // Missed Ctrl key-up (e.g. elevated UIPI window or dropped hook):
+                    // preserve clean tap timing so DoubleTapCtrl fallback still works!
+                    double heldMs = (DateTime.UtcNow - _ctrlDownTime).TotalMilliseconds;
+                    bool wasCleanTap = (!_chordDirty && !_wheelTriggered && heldMs < 420);
+                    bool wasOpenDouble = (_wheelTriggered && _openedByDoubleTap);
                     _leftCtrlDown = false;
                     _rightCtrlDown = false;
                     _ctrlAdopted = false;
                     _chordDirty = false;
                     _wheelTriggered = false;
+                    _openedByDoubleTap = false;
+                    _hookSuspectedDropped = true;
                     if (_holdTimer != null) _holdTimer.Stop();
+                    if (wasOpenDouble)
+                    {
+                        _doubleTapPinnedOpen = true;
+                    }
+                    else if (wasCleanTap && _cfg.RadialTrigger == RadialTriggerMode.DoubleTapCtrl)
+                    {
+                        _lastCleanCtrlTapTime = DateTime.UtcNow;
+                    }
                     LogResync("Ctrl 状态卡住（漏掉抬起事件），已自动恢复");
                 }
-                else if (!_ctrlDown && (lPhys || rPhys) && !_wheelTriggered && !Suppressed
+                else if (Suppressed)
+                {
+                    if (_holdTimer != null) _holdTimer.Stop();
+                    _ctrlAdopted = false;
+                }
+                else if (!_ctrlDown && (lPhys || rPhys) && !_wheelTriggered
                     && _cfg.RadialTrigger != RadialTriggerMode.Off)
                 {
-                    // Missed Ctrl key-down (hook dropped it): adopt the
-                    // physical press so Hold-Ctrl works again without
-                    // waiting for the next hook refresh. The press is
-                    // marked adopted: if the real hook event still
-                    // arrives afterwards, it re-times the hold from the
-                    // actual event, so normal presses keep their exact
-                    // original trigger timing (no poll-interval jitter).
+                    // Missed Ctrl key-down (hook dropped or blocked by elevated UIPI window):
+                    // adopt the physical press for both HoldCtrl and DoubleTapCtrl!
                     _leftCtrlDown = lPhys;
                     _rightCtrlDown = rPhys;
                     _ctrlAdopted = true;
                     _chordDirty = false;
                     _ctrlDownTime = DateTime.UtcNow;
+                    _hookSuspectedDropped = true;
                     if (_cfg.RadialTrigger == RadialTriggerMode.HoldCtrl)
                     {
                         if (_holdTimer != null) { _holdTimer.Stop(); _holdTimer.Start(); }
                     }
+                    else if (_cfg.RadialTrigger == RadialTriggerMode.DoubleTapCtrl)
+                    {
+                        double sinceTap = (DateTime.UtcNow - _lastCleanCtrlTapTime).TotalMilliseconds;
+                        if (sinceTap >= 10 && sinceTap <= 520)
+                        {
+                            _lastCleanCtrlTapTime = DateTime.MinValue;
+                            if (_doubleTapPinnedOpen)
+                            {
+                                _doubleTapPinnedOpen = false;
+                                _wheelTriggered = false;
+                                _openedByDoubleTap = false;
+                                if (_onTriggerCancel != null) _onTriggerCancel();
+                            }
+                            else
+                            {
+                                _wheelTriggered = true;
+                                _openedByDoubleTap = true;
+                                _wheelOpenedUtc = DateTime.UtcNow;
+                                if (_onTriggerOpen != null) _onTriggerOpen();
+                            }
+                        }
+                    }
                     LogResync("Ctrl 按下事件丢失，已按物理状态自动恢复");
+                }
+
+                bool lAltPhys = PhysDown(Native.VK_LMENU);
+                bool rAltPhys = PhysDown(Native.VK_RMENU);
+                if (_altDown && !lAltPhys && !rAltPhys)
+                {
+                    _leftAltDown = false;
+                    _rightAltDown = false;
+                    if (_altTabActive && !_altTabSticky)
+                    {
+                        _altTabActive = false;
+                        if (_onAltTabCommit != null) _onAltTabCommit();
+                    }
                 }
 
                 if (_winSynthDown && _winSynthDownUtc != DateTime.MinValue
@@ -185,7 +265,7 @@ namespace FrostBar
                     // A synthesized Win key must never stay down: while it
                     // is stuck, every letter typed fires a Win+key system
                     // shortcut. Legit Win chords finish far faster than 3s.
-                    Native.keybd_event(_winVk, 0, Native.KEYEVENTF_KEYUP, UIntPtr.Zero);
+                    Native.keybd_event(_winVk, 0, Native.KEYEVENTF_KEYUP, Native.FROSTBAR_SYNTH_EXTRA_U);
                     _winSynthDown = false;
                     _winDown = false;
                     _winChordDirty = false;
@@ -209,25 +289,33 @@ namespace FrostBar
             catch { }
         }
 
-        // Windows removes low-level hooks without telling us; the stored
-        // handle then looks valid forever. Reinstalling every few minutes
-        // while no relevant key is held bounds any silent outage.
+        // Windows can silently evict a low-level hook after stalls or sleep/resume.
+        // Only reinstall when genuinely needed (hook handle lost, a missed key was
+        // detected by ResyncKeyState, or >20 min of complete keyboard silence),
+        // avoiding unnecessary 4-minute reinstall churn and log spam.
         public void RefreshHookIfIdle()
         {
             try
             {
-                if ((DateTime.UtcNow - _lastHookRefreshUtc).TotalMinutes < 4) return;
+                DateTime now = DateTime.UtcNow;
+                bool needsHeal = (_hookId == IntPtr.Zero)
+                    || (_hookSuspectedDropped && (now - _lastHookRefreshUtc).TotalSeconds >= 20)
+                    || ((now - _lastHookEventUtc).TotalMinutes >= 20 && (now - _lastHookRefreshUtc).TotalMinutes >= 20);
+                if (!needsHeal) return;
                 if (_ctrlDown || _winDown || _winSynthDown || _wheelTriggered) return;
                 if (PhysDown(Native.VK_LCONTROL) || PhysDown(Native.VK_RCONTROL)
                     || PhysDown(Native.VK_LWIN) || PhysDown(Native.VK_RWIN)) return;
-                _lastHookRefreshUtc = DateTime.UtcNow;
+                _lastHookRefreshUtc = now;
+                bool wasSuspected = _hookSuspectedDropped;
+                _hookSuspectedDropped = false;
                 if (_hookId != IntPtr.Zero)
                 {
                     Native.UnhookWindowsHookEx(_hookId);
                     _hookId = IntPtr.Zero;
                 }
                 Install();
-                if (_hookId != IntPtr.Zero) FrostLog.Write("键盘钩子已定时刷新重装");
+                if (_hookId != IntPtr.Zero && wasSuspected)
+                    FrostLog.Write("检测到键盘钩子漏键，已自动重装恢复");
             }
             catch { }
         }
@@ -259,12 +347,124 @@ namespace FrostBar
         {
             if (nCode >= 0)
             {
+                _lastHookEventUtc = DateTime.UtcNow;
+                _hookSuspectedDropped = false;
                 int msg0 = wParam.ToInt32();
                 int vk0 = Marshal.ReadInt32(lParam);
-                int flags0 = Marshal.ReadInt32(lParam, 8);
-                if ((flags0 & 0x12) != 0)
+                IntPtr extra0 = Marshal.ReadIntPtr(lParam, 16);
+                // Ignore ONLY FrostBar's own synthetic keystrokes (tagged with FROSTBAR_SYNTH_EXTRA_I)
+                // while ALLOWING remote-desktop tools (ToDesk / Sunlogin / RDP / Parsec) and virtual
+                // keyboard drivers whose keystrokes carry LLKHF_INJECTED!
+                if (extra0 == Native.FROSTBAR_SYNTH_EXTRA_I)
                     return Native.CallNextHookEx(_hookId, nCode, wParam, lParam);
 
+
+                // Liquid Glass Alt+Tab Switcher (disabled cleanly in fullscreen games!)
+                // Supports Alt+Tab, Alt+Shift+Tab, Ctrl+Alt+Tab (sticky browse), 1-9 direct jump,
+                // Enter/Space confirm, Delete/W quick-close, Arrow stepping, and Esc cancel.
+                if (_cfg.UseGlassAltTab && !WinKeySuppressed && _onAltTabStep != null)
+                {
+                    bool isAltKey = (vk0 == Native.VK_LMENU || vk0 == Native.VK_RMENU);
+                    bool isDown0 = (msg0 == Native.WM_KEYDOWN || msg0 == Native.WM_SYSKEYDOWN);
+                    bool isUp0 = (msg0 == Native.WM_KEYUP || msg0 == Native.WM_SYSKEYUP);
+
+                    if (isAltKey && isDown0)
+                    {
+                        if (vk0 == Native.VK_LMENU) _leftAltDown = true;
+                        else _rightAltDown = true;
+                    }
+                    else if (isAltKey && isUp0)
+                    {
+                        if (vk0 == Native.VK_LMENU) _leftAltDown = false;
+                        else _rightAltDown = false;
+                        if (!_altDown && _altTabActive && !_altTabSticky)
+                        {
+                            _altTabActive = false;
+                            Native.SuppressAltMenuActivation();
+                            _dispatcher.BeginInvoke(new Action(delegate { if (_onAltTabCommit != null) _onAltTabCommit(); }));
+                            return Native.CallNextHookEx(_hookId, nCode, wParam, lParam);
+                        }
+                    }
+                    else if (isDown0 && (_altDown || PhysDown(Native.VK_LMENU) || PhysDown(Native.VK_RMENU))
+                        && !_winDown && vk0 == Native.VK_TAB)
+                    {
+                        if (!_altDown)
+                        {
+                            _leftAltDown = PhysDown(Native.VK_LMENU);
+                            _rightAltDown = PhysDown(Native.VK_RMENU);
+                            if (!_altDown) _leftAltDown = true;
+                        }
+                        bool ctrlHeld = _ctrlDown || PhysDown(Native.VK_LCONTROL) || PhysDown(Native.VK_RCONTROL);
+                        if (ctrlHeld)
+                        {
+                            _altTabSticky = true;
+                            CancelPendingTrigger(); // Prevent Ctrl radial wheel from firing on Ctrl+Alt+Tab
+                        }
+                        _altTabActive = true;
+                        Native.SuppressAltMenuActivation();
+                        int step = PhysDown(Native.VK_SHIFT) ? -1 : 1;
+                        _dispatcher.BeginInvoke(new Action(delegate { _onAltTabStep(step); }));
+                        return (IntPtr)1;
+                    }
+                    else if (_altTabActive && isDown0)
+                    {
+                        if (vk0 == Native.VK_ESCAPE)
+                        {
+                            _altTabActive = false;
+                            _altTabSticky = false;
+                            Native.SuppressAltMenuActivation();
+                            _dispatcher.BeginInvoke(new Action(delegate { if (_onAltTabCancel != null) _onAltTabCancel(); }));
+                            return (IntPtr)1;
+                        }
+                        if (vk0 == Native.VK_RETURN || vk0 == Native.VK_SPACE)
+                        {
+                            _altTabActive = false;
+                            _altTabSticky = false;
+                            Native.SuppressAltMenuActivation();
+                            _dispatcher.BeginInvoke(new Action(delegate { if (_onAltTabCommit != null) _onAltTabCommit(); }));
+                            return (IntPtr)1;
+                        }
+                        if (vk0 == Native.VK_TAB)
+                        {
+                            int step = PhysDown(Native.VK_SHIFT) ? -1 : 1;
+                            _dispatcher.BeginInvoke(new Action(delegate { _onAltTabStep(step); }));
+                            return (IntPtr)1;
+                        }
+                        if (vk0 == Native.VK_RIGHT || vk0 == Native.VK_DOWN)
+                        {
+                            _dispatcher.BeginInvoke(new Action(delegate { _onAltTabStep(1); }));
+                            return (IntPtr)1;
+                        }
+                        if (vk0 == Native.VK_LEFT || vk0 == Native.VK_UP)
+                        {
+                            _dispatcher.BeginInvoke(new Action(delegate { _onAltTabStep(-1); }));
+                            return (IntPtr)1;
+                        }
+                        // Number keys 1..9 (top row 0x31..0x39 or numpad 0x61..0x69): instant 1-key jump & switch!
+                        if ((vk0 >= 0x31 && vk0 <= 0x39) || (vk0 >= 0x61 && vk0 <= 0x69))
+                        {
+                            int num = (vk0 >= 0x61) ? (vk0 - 0x60) : (vk0 - 0x30);
+                            _altTabActive = false;
+                            _altTabSticky = false;
+                            Native.SuppressAltMenuActivation();
+                            int cmd = 1000 + num;
+                            _dispatcher.BeginInvoke(new Action(delegate { _onAltTabStep(cmd); }));
+                            return (IntPtr)1;
+                        }
+                        // Delete or W: quickly close the currently highlighted window right from Alt+Tab!
+                        if (vk0 == Native.VK_DELETE || vk0 == Native.VK_W)
+                        {
+                            _dispatcher.BeginInvoke(new Action(delegate { _onAltTabStep(2000); }));
+                            return (IntPtr)1;
+                        }
+                    }
+                }
+                else if (_altTabActive)
+                {
+                    _altTabActive = false;
+                    _altTabSticky = false;
+                    _dispatcher.BeginInvoke(new Action(delegate { if (_onAltTabCancel != null) _onAltTabCancel(); }));
+                }
 
                 // Bare Win-key tap opens the FrostBar Start menu instead of
                 // the native one. The real Win press is swallowed entirely
@@ -293,7 +493,7 @@ namespace FrostBar
                     {
                         bool cleanTap = _winDown && !_winChordDirty;
                         if (_winSynthDown)
-                            Native.keybd_event(_winVk, 0, Native.KEYEVENTF_KEYUP, UIntPtr.Zero);
+                            Native.keybd_event(_winVk, 0, Native.KEYEVENTF_KEYUP, Native.FROSTBAR_SYNTH_EXTRA_U);
                         _winDown = false;
                         _winChordDirty = false;
                         _winSynthDown = false;
@@ -306,7 +506,7 @@ namespace FrostBar
                         _winChordDirty = true;
                         _winSynthDown = true;
                         _winSynthDownUtc = DateTime.UtcNow;
-                        Native.keybd_event(_winVk, 0, 0, UIntPtr.Zero);
+                        Native.keybd_event(_winVk, 0, 0, Native.FROSTBAR_SYNTH_EXTRA_U);
                     }
                 }
                 else if (_winDown)
@@ -314,7 +514,7 @@ namespace FrostBar
                     // Setting turned off / fullscreen entered mid-press:
                     // never leave a synthesized Win key stuck down.
                     if (_winSynthDown)
-                        Native.keybd_event(_winVk, 0, Native.KEYEVENTF_KEYUP, UIntPtr.Zero);
+                        Native.keybd_event(_winVk, 0, Native.KEYEVENTF_KEYUP, Native.FROSTBAR_SYNTH_EXTRA_U);
                     _winDown = false;
                     _winChordDirty = false;
                     _winSynthDown = false;
@@ -344,13 +544,6 @@ namespace FrostBar
             {
                 int msg = wParam.ToInt32();
                 int vk = Marshal.ReadInt32(lParam);
-                int flags = Marshal.ReadInt32(lParam, 8);
-
-                // Ignore synthetic keystrokes (LLKHF_INJECTED /
-                // LLKHF_LOWER_IL_INJECTED), including FrostBar's own
-                // SendInput shortcuts, so automation cannot trigger the wheel.
-                if ((flags & 0x12) != 0)
-                    return Native.CallNextHookEx(_hookId, nCode, wParam, lParam);
 
                 bool isLeftCtrl = (vk == Native.VK_LCONTROL);
                 bool isRightCtrl = (vk == Native.VK_RCONTROL);
@@ -380,26 +573,42 @@ namespace FrostBar
                             if (_cfg.RadialTrigger == RadialTriggerMode.DoubleTapCtrl)
                             {
                                 double sinceTap = (DateTime.UtcNow - _lastCleanCtrlTapTime).TotalMilliseconds;
-                                if (sinceTap >= 40 && sinceTap <= 360)
+                                if (sinceTap >= 10 && sinceTap <= 480)
                                 {
                                     _lastCleanCtrlTapTime = DateTime.MinValue;
-                                    _wheelTriggered = true;
-                                    _dispatcher.BeginInvoke(new Action(delegate { if (_onTriggerOpen != null) _onTriggerOpen(); }));
+                                    if (_doubleTapPinnedOpen)
+                                    {
+                                        // Double-tap Ctrl again while open cleanly toggles/closes the wheel
+                                        _doubleTapPinnedOpen = false;
+                                        _wheelTriggered = false;
+                                        _openedByDoubleTap = false;
+                                        _dispatcher.BeginInvoke(new Action(delegate { if (_onTriggerCancel != null) _onTriggerCancel(); }));
+                                    }
+                                    else
+                                    {
+                                        _wheelTriggered = true;
+                                        _openedByDoubleTap = true;
+                                        _wheelOpenedUtc = DateTime.UtcNow;
+                                        _dispatcher.BeginInvoke(new Action(delegate { if (_onTriggerOpen != null) _onTriggerOpen(); }));
+                                    }
                                 }
                             }
                             else if (_cfg.RadialTrigger == RadialTriggerMode.HoldCtrl)
                             {
+                                _openedByDoubleTap = false;
                                 _dispatcher.BeginInvoke(new Action(delegate { _holdTimer.Stop(); _holdTimer.Start(); }));
                             }
                         }
                     }
-                    else if (vk == Native.VK_ESCAPE && _wheelTriggered)
+                    else if (vk == Native.VK_ESCAPE && (_wheelTriggered || _doubleTapPinnedOpen))
                     {
                         // Esc cancels the open wheel and is swallowed, so it
                         // does not also reach (and possibly close) the
                         // foreground app's dialog. This applies whether or
                         // not Ctrl is still held.
                         _wheelTriggered = false;
+                        _openedByDoubleTap = false;
+                        _doubleTapPinnedOpen = false;
                         _chordDirty = true;
                         _dispatcher.BeginInvoke(new Action(delegate
                         {
@@ -411,7 +620,7 @@ namespace FrostBar
                     else
                     {
                         // While wheel is ALREADY open, pressing Tab or Space cleanly flips wheel pages!
-                        if (_wheelTriggered && (vk == 0x09 || vk == Native.VK_SPACE))
+                        if ((_wheelTriggered || _doubleTapPinnedOpen) && (vk == 0x09 || vk == Native.VK_SPACE))
                         {
                             _dispatcher.BeginInvoke(new Action(delegate { if (_onNextPage != null) _onNextPage(); }));
                             return new IntPtr(1);
@@ -423,6 +632,7 @@ namespace FrostBar
                             _lastCleanCtrlTapTime = DateTime.MinValue;
                             bool wasOpen = _wheelTriggered;
                             _wheelTriggered = false;
+                            _openedByDoubleTap = false;
                             _dispatcher.BeginInvoke(new Action(delegate
                             {
                                 _holdTimer.Stop();
@@ -445,19 +655,31 @@ namespace FrostBar
                         {
                             _ctrlAdopted = false;
                             double heldMs = (DateTime.UtcNow - _ctrlDownTime).TotalMilliseconds;
-                            bool wasCleanTap = (!_chordDirty && !_wheelTriggered && heldMs < 280);
+                            bool wasCleanTap = (!_chordDirty && !_wheelTriggered && heldMs < 380);
                             if (wasCleanTap) _lastCleanCtrlTapTime = DateTime.UtcNow;
                             else _lastCleanCtrlTapTime = DateTime.MinValue;
 
                             bool wasOpen = _wheelTriggered;
+                            bool wasDoubleTap = _openedByDoubleTap;
+                            double sinceOpenMs = (DateTime.UtcNow - _wheelOpenedUtc).TotalMilliseconds;
                             _wheelTriggered = false;
+                            _openedByDoubleTap = false;
                             _chordDirty = false;
 
-                            _dispatcher.BeginInvoke(new Action(delegate
+                            if (wasOpen && wasDoubleTap && sinceOpenMs < 280)
                             {
-                                _holdTimer.Stop();
-                                if (wasOpen && _onTriggerRelease != null) _onTriggerRelease();
-                            }));
+                                // Normal quick Double-Tap Ctrl (tap-tap): KEEP wheel open in click-to-select mode!
+                                _doubleTapPinnedOpen = true;
+                                _dispatcher.BeginInvoke(new Action(delegate { _holdTimer.Stop(); }));
+                            }
+                            else
+                            {
+                                _dispatcher.BeginInvoke(new Action(delegate
+                                {
+                                    _holdTimer.Stop();
+                                    if (wasOpen && _onTriggerRelease != null) _onTriggerRelease();
+                                }));
+                            }
                         }
                     }
                 }
@@ -517,12 +739,14 @@ namespace FrostBar
         private Native.LowLevelMouseProc _mouseHookProc;
 
         public bool IsOpen { get { return IsVisible; } }
+        public event Action WheelClosed;
 
         public RadialWheelPopup(AppConfig cfg)
         {
             _cfg = cfg;
 
             WindowStyle = WindowStyle.None;
+            WindowStartupLocation = WindowStartupLocation.Manual;
             ResizeMode = ResizeMode.NoResize;
             ShowInTaskbar = false;
             ShowActivated = false;
@@ -614,16 +838,35 @@ namespace FrostBar
 
         private IntPtr MouseWheelHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
         {
-            if (nCode >= 0 && wParam.ToInt32() == Native.WM_MOUSEWHEEL && IsVisible)
+            if (nCode >= 0 && IsVisible)
             {
-                Native.MSLLHOOKSTRUCT info = (Native.MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(Native.MSLLHOOKSTRUCT));
-                short delta = (short)((info.mouseData >> 16) & 0xFFFF);
-                if (delta != 0 && _pages.Count > 1)
+                int msg = wParam.ToInt32();
+                if (msg == Native.WM_MOUSEWHEEL)
                 {
-                    int dir = (delta < 0) ? 1 : -1;
-                    Dispatcher.BeginInvoke(new Action(delegate { StepPage(dir); }));
-                    // Swallow wheel so Ctrl+Wheel NEVER accidentally zooms the browser behind the wheel!
-                    return new IntPtr(1);
+                    Native.MSLLHOOKSTRUCT info = (Native.MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(Native.MSLLHOOKSTRUCT));
+                    short delta = (short)((info.mouseData >> 16) & 0xFFFF);
+                    if (delta != 0 && _pages.Count > 1)
+                    {
+                        int dir = (delta < 0) ? 1 : -1;
+                        Dispatcher.BeginInvoke(new Action(delegate { StepPage(dir); }));
+                        // Swallow wheel so Ctrl+Wheel NEVER accidentally zooms the browser behind the wheel!
+                        return new IntPtr(1);
+                    }
+                }
+                else if (_clickToSelectMode && (msg == (int)Native.WM_LBUTTONDOWN || msg == 0x0204 /* WM_RBUTTONDOWN */))
+                {
+                    Native.MSLLHOOKSTRUCT info = (Native.MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(Native.MSLLHOOKSTRUCT));
+                    Native.POINT pt = info.pt;
+                    Dispatcher.BeginInvoke(new Action(delegate
+                    {
+                        if (!IsVisible) return;
+                        double sx, sy;
+                        Native.GetDpiScale(this, out sx, out sy);
+                        double dx = (pt.X / sx) - (Left + Center);
+                        double dy = (pt.Y / sy) - (Top + Center);
+                        if (Math.Sqrt(dx * dx + dy * dy) > OuterRadius + 10.0)
+                            CancelAndClose();
+                    }));
                 }
             }
             return Native.CallNextHookEx(_mouseHookId, nCode, wParam, lParam);
@@ -789,26 +1032,16 @@ namespace FrostBar
 
             Native.POINT pt;
             Native.GetCursorPos(out pt);
-            double sx = 1.0, sy = 1.0;
-            PresentationSource ps = PresentationSource.FromVisual(this);
-            if (ps != null && ps.CompositionTarget != null)
-            {
-                sx = ps.CompositionTarget.TransformToDevice.M11;
-                sy = ps.CompositionTarget.TransformToDevice.M22;
-            }
-            double cx = pt.X / sx;
-            double cy = pt.Y / sy;
-            double scrW = SystemParameters.PrimaryScreenWidth;
-            double scrH = SystemParameters.PrimaryScreenHeight;
-
-            Left = Math.Round(Math.Max(8, Math.Min(scrW - CanvasSize - 8, cx - Center)));
-            Top = Math.Round(Math.Max(8, Math.Min(scrH - CanvasSize - 8, cy - Center)));
+            PositionCenteredOnPixelPoint(pt);
 
             _highlightWedge.Visibility = Visibility.Collapsed;
             UpdateDefaultHubText();
 
-            if (!IsVisible) Show();
-            if (_pages.Count > 1) InstallWheelHook();
+            bool wasVisible = IsVisible;
+            if (!wasVisible) Show();
+            // Re-verify position once WPF's PresentationSource is attached on first Show (critical on Win11 125%/150%/175% DPI!)
+            if (!wasVisible) PositionCenteredOnPixelPoint(pt);
+            if (_pages.Count > 1 || _clickToSelectMode) InstallWheelHook();
 
             TimeSpan dur = TimeSpan.FromMilliseconds(165);
             BackEase pop = new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.24 };
@@ -817,6 +1050,21 @@ namespace FrostBar
             _rootCanvas.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(120)));
 
             _trackTimer.Start();
+        }
+
+        private void PositionCenteredOnPixelPoint(Native.POINT pt)
+        {
+            double sx, sy;
+            Native.GetDpiScale(this, out sx, out sy);
+            double cx = pt.X / sx;
+            double cy = pt.Y / sy;
+            double vLeft = SystemParameters.VirtualScreenLeft;
+            double vTop = SystemParameters.VirtualScreenTop;
+            double vRight = vLeft + SystemParameters.VirtualScreenWidth;
+            double vBottom = vTop + SystemParameters.VirtualScreenHeight;
+
+            Left = Math.Round(Math.Max(vLeft + 8.0, Math.Min(vRight - CanvasSize - 8.0, cx - Center)));
+            Top = Math.Round(Math.Max(vTop + 8.0, Math.Min(vBottom - CanvasSize - 8.0, cy - Center)));
         }
 
         public void StepPage(int delta)
@@ -995,13 +1243,8 @@ namespace FrostBar
 
             Native.POINT pt;
             Native.GetCursorPos(out pt);
-            double sx = 1.0, sy = 1.0;
-            PresentationSource ps = PresentationSource.FromVisual(this);
-            if (ps != null && ps.CompositionTarget != null)
-            {
-                sx = ps.CompositionTarget.TransformToDevice.M11;
-                sy = ps.CompositionTarget.TransformToDevice.M22;
-            }
+            double sx, sy;
+            Native.GetDpiScale(this, out sx, out sy);
             double localX = (pt.X / sx) - Left;
             double localY = (pt.Y / sy) - Top;
             double dx = localX - Center;
@@ -1080,6 +1323,7 @@ namespace FrostBar
             if (_hoveredIndex >= 0 && _hoveredIndex < _slots.Count)
                 act = _slots[_hoveredIndex].OnExecute;
             Hide();
+            if (WheelClosed != null) WheelClosed();
             if (act != null)
             {
                 Dispatcher.BeginInvoke(new Action(delegate
@@ -1095,6 +1339,7 @@ namespace FrostBar
             UninstallWheelHook();
             _hoveredIndex = -1;
             if (IsVisible) Hide();
+            if (WheelClosed != null) WheelClosed();
         }
     }
 }

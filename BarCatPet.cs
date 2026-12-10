@@ -133,10 +133,29 @@ namespace FrostBar
             BuildYarnBall();
             BuildCatVisual();
             BuildFloatParticle();
-            ReloadSprites();
+            if (_cfg.ShowCatPet) ReloadSprites();
 
             _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
             _timer.Tick += OnTick;
+        }
+
+        private void ReleaseSprites()
+        {
+            _walkFrames.Clear();
+            _sitFrames.Clear();
+            _sleepFrames.Clear();
+            _happyFrames.Clear();
+            _pounceFrames.Clear();
+            _stretchFrame = null;
+            _groomFrame = null;
+            _bellyFrame = null;
+            _waveFrame = null;
+            _loafFrame = null;
+            _fishFrame = null;
+            _surpriseFrame = null;
+            _boxFrame = null;
+            _lastDisplayedSource = null;
+            if (_catImage != null) _catImage.Source = null;
         }
 
         public void SetEnabled(bool enabled)
@@ -144,11 +163,13 @@ namespace FrostBar
             _stage.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
             if (enabled)
             {
+                if (_walkFrames.Count == 0) ReloadSprites();
                 if (!_timer.IsEnabled) _timer.Start();
             }
             else
             {
                 _timer.Stop();
+                if (!_cfg.ShowCatPet && _walkFrames.Count > 0) ReleaseSprites();
             }
         }
 
